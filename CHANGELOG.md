@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Connectors and applications: where a task goes.**
+  - `reference/connectors.md` — tags are given by the admin at registration and changed with `PATCH /api/v0/connector-instances/{instance_id}`; new section "Where a task goes": a task names an `application`, `tags` or a `connector`, the connector is chosen by tags, operation and being online, `409` says why none fits; `?target_name=`; "Walks on a schedule" sends to applications (`applications` or `tags`). The "Targets" section and `/api/v0/connector-targets` are gone.
+  - `reference/applications.md` — `config` and write-only `secrets` are what a connector is sent; `has_secrets`; an application with no tags is sent to no connector; the matching endpoint; `400` for validation failures.
+  - `guides/connect-application.md` — register the connector with its tags, give the application its secrets, send it a task to check where it goes.
+  - `user/engineering-studio/overview.md`, `reference/engineering-studio.md` — connectors shown are those that carry every tag of the application.
 - **`api/overview.md`** — explicit "REST only (no GraphQL)" constraint section + Authentication section updated to "not implemented" (was a stale forward-looking claim).
 - **`concepts/events.md`** — `## Read API` section added (`GET /api/v0/platform/events` ring-buffer contract).
 - **`reference/logs.md`** — `al logs tail` and `al logs buffer` CLI commands added alongside `read`; per-endpoint REST mapping (`/api/v0/platform/logs`, `/api/v0/log-buffer`).

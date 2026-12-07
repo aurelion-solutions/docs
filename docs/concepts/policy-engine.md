@@ -6,72 +6,38 @@ It is stateless: it receives context as input, applies rules, and returns a deci
 
 ## What goes in
 
-A request to the PDP contains three parts:
+A request to the PDP is built into one canonical `Facts` envelope. A handler reads only the sections it cares about:
 
-**SubjectFacts** — who is requesting access:
-- Principal type (employee, nhi, customer)
-- Status (active, suspended, locked, terminated, ...)
-- Attributes (department, risk_score, mfa_enrolled, etc.)
+**Principal** — who is requesting access: kind (employee, workload, customer), status, capability slugs, and attributes (department, MFA, tenant, …).
 
-**TargetFacts** — what is being accessed:
-- Application code
-- Resource type and key
-- Required Action
+**Target** — what is being accessed: application, resource type and id, account status, sensitivity.
 
-**ThreatFacts** — threat context (optional):
-- Behavioral anomalies
-- Compromised credentials
-- Attack indicators
+**Action / Context / Threat** — the requested action, transport context (country, IP, transport), and optional threat signals (risk score, indicators, behavioural anomaly).
 
 ## How the decision is made
 
-**Step 1: Rule selection.** The PDP loads YAML files from `resources/policies/` at startup. Rules are filtered by `subject_type`, `application`, and `resource_type` — only relevant ones are evaluated. (This is the *rule-pack* path. File-based **policy cartridges** under `cartridges/lens/<policy_type>/*.yaml` use a different evaluator — see [Strategies](#strategies) and [Policy Cartridges](policy-cartridges.md).)
+**Step 1: Applicability filter.** The store derives a set of facets from the request envelope and selects the policies whose `tags` are a subset of those facets. A policy with no tags is applicable everywhere. This narrows the catalogue to the rules that could apply before any handler runs.
 
-**Step 2: Condition evaluation.** Each rule contains conditions over SubjectFacts and ThreatFacts attributes. Supported operators:
+**Step 2: Mechanism evaluation.** Each applicable policy is dispatched to its mechanism handler (`cedar`, `generic`/`opa`, `sod`, `risk_scoring`, …). The handler evaluates its prepared rule against `Facts` and returns a `RuleResult` — either a reactive `Decision` (allow/deny or anomaly) or generative `ProjectedFacts`.
 
-| Operator | Example |
-|---|---|
-| Equality | `subject.status: terminated` |
-| Boolean | `subject.mfa_enabled: false` |
-| Null check | `subject.owner: null` |
-| Temporal comparison | `subject.start_date: "> now"` |
-| Temporal range | `subject.expires_at: "now..now+30d"` |
-| Numeric comparison | `threat.risk_score: "> 0.9"` |
-| Numeric range | `threat.risk_score: "0.7..0.9"` |
-| Initiative type | `target.has_initiative: grace` |
-| Threat indicator | `threat.has_indicator: credential_compromised` |
-
-Temporal ranges are left-inclusive, right-exclusive.
-
-**Step 3: Precedence resolution.** If multiple rules fired with conflicting signals, priority is determined by `precedence`. At equal precedence, deny always overrides allow.
-
-**Step 4: Mapping.** The abstract decision (allow / deny / mfa_required) is mapped to concrete actions for the specific Application via `mapping.yaml`. One Application might interpret `deny` as account deactivation; another as role removal.
+**Step 3: Aggregation.** The caller — not the engine — aggregates the per-policy results. The AuthZ PDP applies deny-wins over `Decision.Effect`; the assess action appends each matched output as a finding; risk scoring takes the maximum score.
 
 ## What comes out
 
 ```
-decision:    allow | deny | mfa_required | step_up | ...
-risk_level:  low | medium | high | critical
-signals:     [list of signals that fired]
-reasons:     [list of reasons for the decision]
-actions:     [concrete actions for this Application]
+decision:
+  effect:      allow | deny | ""          # gates only
+  risk_level:  low | medium | high | critical | ""
+  signals:     [polymorphic markers — string codes or {"kind": ...} dicts]
+  reasons:     [audit trail — which rule and conditions fired]
+projected_facts: [desired access for generative rules]
 ```
 
-## Rules in YAML
+`Effect` and `RiskLevel` are orthogonal: an authorisation gate populates `Effect`; an anomaly finding populates `RiskLevel` + `Signals` and leaves `Effect` empty.
 
-```yaml
-- id: block_terminated_employee
-  subject_type: employee
-  conditions:
-    - field: subject.employment_status
-      operator: equals
-      value: terminated
-  signal: lifecycle.terminated
-  decision: deny
-  precedence: 100
-```
+## Where rules live
 
-Rules are declarative and do not require a service restart when changed — the PDP reads them at startup.
+Rules are cartridge policies. Each is a `.meta.json` manifest plus a mechanism-specific sibling (a `.cedar` policy, a `.rego` predicate, an SoD `body`, …) under `cartridges/<bundle>/policies/`. A cartridge edit is picked up by the store watcher and re-prepared — no process restart. See [Policy Cartridges](policy-cartridges.md) for the manifest schema.
 
 ## Generative method
 
@@ -82,23 +48,15 @@ Alongside the per-request evaluator there is a second top-level entry point: `po
  current_facts, current_initiatives) -> list[ProjectedFact]
 ```
 
-Each `ProjectedFact` carries a `Decision` with `actions`, `signals`, and `reasons` — same shape as the per-request evaluator output. This is what the `access_plan` engine consumes to compute desired state. The method is pure: no DB writes, no events, no logging side effects.
+Each `ProjectedFact` carries a `Decision` with `actions`, `signals`, and `reasons` — same shape as the per-request evaluator output. Generative rules (birthright, leaver, grace) produce `ProjectedFacts` instead of an allow/deny `Decision`. The method is pure: no DB writes, no events, no logging side effects.
 
-See [Declarative Access Planning](access-planning.md) for the end-to-end flow.
+## Dispatch
 
-## Strategies
+The PDP is a single dispatcher in front of N mechanism handlers. There is no separate "strategy" axis: the policy's `mechanism` field names the handler.
 
-The PDP is a dispatcher in front of two assessment strategies, plus a third evaluation path for file-based policy cartridges:
+The dispatcher in `internal/engines/policy_assessment` routes a request to the handler under `mechanisms/` named by the policy's `mechanism`. Each handler prepares its policy once (`Prepare`) and evaluates it many times (`Evaluate`) against the canonical `Facts` envelope. The output is a `Decision` (reactive verdict) or generative `ProjectedFacts`, defined in the engine's `schemas.go`.
 
-- **`deterministic` (rule-pack)** — YAML rule-pack evaluation under `resources/policies/`, the path described above. The default for atomic policy decisions.
-- **`deterministic` (file-based policy cartridge)** — same `deterministic` strategy on the dispatcher level, but routed to `evaluate_deterministic_cartridge` when the request's `policy_definition` carries a `condition` block. Inputs are plain context dicts, not the `Facts` schema. Used by all cartridge-backed callers (Access Analysis: orphan / terminated / unused). See [Policy Cartridges](policy-cartridges.md) for the DSL.
-- **`semantic_assisted`** — semantic evidence extraction layered on top of the deterministic path. Uses the LLM platform (`platform/llm`) only as inference infrastructure; the engine itself owns *how* the semantic evidence is incorporated into a decision. The engine never speaks of "LLM-assisted" — that wording confuses the boundary.
-
-The dispatcher (`engines/policy_assessment/dispatcher.py`) routes a `PolicyAssessmentRequest` to one of the strategies under `engines/policy_assessment/strategies/`. The output is a `PolicyAssessmentOutput` (carrying a `Decision` and the supporting evidence) defined in `engines/policy_assessment/contracts.py`.
-
-`PolicyType` and `AssessmentStrategy` enums are owned by **`src/inventory/policy/enums.py`** (Layer 1).
-
-Policy types are organized under `engines/policy_assessment/policy_types/`. Each is a domain-family package (`sod/`, `access_risk/`, `lifecycle/`).
+Before any handler runs, the store applies a tag-based pre-filter: a policy is applicable only when its `tags` are a subset of the request's derived facets. A policy with no tags is applicable everywhere.
 
 ## Policy types
 
@@ -106,32 +64,34 @@ A **policy type** is the *evaluation mechanism* — the domain family of checks 
 
 A policy type owns no orchestration, no batching, no persistence — those concerns belong to whoever calls it (the PDP for on-demand checks, Access Analysis for batch scans).
 
-The catalogue today:
+Every mechanism is selected by the `mechanism` field on a cartridge policy. The mechanisms in `policy_assessment` today:
 
-| Policy type | Domain family | Runtime path | Policy cartridges shipped today |
-|---|---|---|---|
-| `sod` | Segregation of Duties — forbidden capability combinations on a single subject | DB-backed (rules in `SodRule` rows; pure evaluator in `policy_types/sod/`) | the SoD rule evaluator |
-| `access_risk` | Risk-shaped findings on existing access | file-based policy cartridges via `PolicyCartridgeAssessmentService` | `orphaned_access.yaml`, `unused_access.yaml` |
-| `lifecycle` | Subject-lifecycle violations on existing access | file-based policy cartridges via `PolicyCartridgeAssessmentService` | `terminated_subject_access.yaml` |
+| Mechanism | Domain family | What it evaluates |
+|---|---|---|
+| `generic` | Plain Rego predicates | A single allow/deny or anomaly decision from a Rego policy. |
+| `cedar` | Authorisation | One access decision per request via a Cedar policy. |
+| `sod` | Segregation of Duties | Toxic combinations of capabilities held by one principal. |
+| `risk_scoring` | Risk | A risk level for a principal from weighted signals. |
+| `llm_classification` | Semantic | Evidence extraction layered on the deterministic path, using `platform/llm`. |
+| `graph_analysis` | Relationship | Findings derived from the access graph. |
 
-Planned policy types — placeholders in the enum, not yet wired:
+Each mechanism has a handler under `engines/policy_assessment/mechanisms/` and exposes a uniform `Prepare` / evaluate contract. The cartridge manifest's `mechanism` field picks the handler; the manifest `body` carries the mechanism-specific rule.
 
-| Policy type | Will cover |
-|---|---|
-| `nhi` | Non-human identity hygiene checks |
-| `privileged_access` | Privileged-access governance checks |
+### SoD is a mechanism, not a separate store
 
-Each policy type lives in its own subdirectory under `engines/policy_assessment/policy_types/` and exposes a uniform contract. For cartridge-backed types, the runtime call goes through the cartridge service.
+Segregation of Duties is the `sod` mechanism. Its rule is a cartridge manifest whose `body.conditions` lists capability-slug groups with a `min_count` threshold:
 
-### SoD stays DB-backed
+```yaml
+rule_id:   sod/no_self_approval
+mechanism: sod
+severity:  high
+body:
+  conditions:
+    - capability_slugs: [payments.approver, payments.creator]
+      min_count: 2
+```
 
-SoD is intentionally **not** expressed as a policy cartridge. The reasons:
-
-- Each `SodRule` carries its own conditions (capability sets), severity, and scope mode (`global` / `per_application` / `by_scope_key`).
-- Mitigation resolution (specific-overrides-generic, active-vs-proposed) is a multi-step Python algorithm.
-- Evidence-hash computation depends on concrete grant IDs.
-
-A documentation-only template lives at `cartridges/templates/sod/toxic_combination.template.yaml`. It is **never loaded** by `FileCartridgeLoader`. Operators who want to inspect what an SoD evaluation conceptually looks like can read that file; it has no runtime effect.
+The handler intersects the condition's slug set with the principal's currently-held `CapabilitySlugs`; a condition fires when the intersection size reaches `min_count`, and a rule fires when every condition fires. A fired rule emits a single `Decision` with a `sod_conflict` signal, which the assess action persists as a `findings` row. The combinatorial enumeration over a principal's full capability set is why SoD is its own mechanism rather than a per-request Cedar policy.
 
 ## Severity for policy-cartridge-backed findings
 
@@ -148,12 +108,12 @@ For the procedure, see the [Policy Cartridge Operations](../operations/policy-ca
 
 ## Where it lives
 
-`src/engines/policy_assessment/` — the Engines layer (dispatcher, cartridge service, strategy implementations, policy_type evaluators).
+`internal/engines/policy_assessment/` — the Engines layer: the dispatcher and the mechanism handlers under `mechanisms/`.
 
-`src/inventory/policy/cartridges/` — the Inventory layer (`FileCartridgeLoader`, `CartridgeManifest` schema). No engine import allowed in the other direction.
+`internal/core/cartridges/` — the cartridge provider that loads policy manifests and serves them to the engine. No engine import allowed in the other direction.
 
-`cartridges/lens/<policy_type>/*.yaml` — runnable file-based policy cartridges (root of the monorepo).
+`cartridges/<bundle>/policies/<bucket>/*.meta.json` — the runnable file-based policies (at the root of the monorepo).
 
-`cartridges/templates/` — documentation-only YAML; never loaded.
+`cartridges/templates/` — documentation-only manifests; never loaded.
 
-To call: `POST /api/v0/policy/evaluate` or `al policy evaluate` (rule-pack path); policy cartridges are invoked indirectly by Access Analysis on every scan run.
+To call: `POST /api/v0/policy/evaluate` or `al policy evaluate`; cartridge-backed mechanisms are invoked by the assess action on every scan run.

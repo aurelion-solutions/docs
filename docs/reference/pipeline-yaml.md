@@ -2,8 +2,9 @@
 
 The pipeline orchestrator runs declarative, multi-step workflows defined in YAML.
 Each pipeline definition lives on disk, is loaded into memory at startup, and is
-validated against the JSON Schema at `aurelion-kernel/pipelines/schema.json`
-(Draft 2020-12). Each execution is persisted as a `PipelineRun`.
+validated against the JSON Schema at
+`internal/core/orchestrator/grammar/schema.json` (Draft 2020-12). Each
+execution is persisted as a `PipelineRun`.
 
 For the REST API and data model see [Pipeline Runs API](pipeline-runs-api.md).
 
@@ -36,17 +37,19 @@ always available via `POST /api/v0/pipeline-runs` and never declared in YAML.
 
 ### MQ trigger
 
-Fires when a message arrives on the `aurelion.events` exchange with a matching
+Fires when a message arrives on the `au.events` exchange with a matching
 routing key (and optional payload predicate).
 
 ```yaml
 triggers:
   - type: mq
-    routing_key: connector.result.received   # required
-    match: {}                                # optional JSONB predicate
-    args_from_payload:                       # optional; dotted payload paths
-      application_id: application_id
-      now: now
+    routing_key: inventory.ingest.batch_received   # required
+    match:                                          # optional JSONB predicate
+      dataset_type: account
+    args_from_payload:                              # optional; dotted payload paths
+      batch_id: batch_id
+      source: source
+      lake_ref: lake_ref
 ```
 
 | Field | Required | Description |
@@ -81,8 +84,9 @@ triggers:
 | `every` | interval-only | Interval expression (e.g. `30m`, `1h`, `1d`). Mutually exclusive with `cron` |
 | `args` | no | Static args to pass on each fire |
 
-The beat tick runs every 10 s and is guarded by a Postgres advisory lock
-(`_BEAT_LOCK_KEY` in `beat.py`) so only one replica fires per tick window.
+The beat tick runs on a fixed interval and is guarded by a Postgres
+advisory lock (`core/orchestrator/beat`) so only one replica fires per
+tick window.
 Dedupe is DB-backed (one schedule run per cron window) and survives restart.
 
 ## Steps
@@ -95,14 +99,16 @@ Calls a registered engine action. `name`, `engine`, and `action` are required.
 
 ```yaml
 steps:
-  - name: reconcile                 # required; unique within pipeline
-    engine: inventory_reconcile     # required
-    action: run                     # required
+  - name: upsert                    # required; unique within pipeline
+    engine: inventory_normalize     # required
+    action: account                 # required
     args:
-      application_id: "${args.application_id}"
+      batch_id: "${args.batch_id}"
+      source: "${args.source}"
+      lake_ref: "${args.lake_ref}"
     requires: []                    # optional; list of step names that must complete first
     on_error: fail                  # optional; "fail" (default) or "continue"
-    retry: {}                # optional; retry policy (schema expanded post-Step 18)
+    retry: {}                       # optional; retry policy object
 ```
 
 | Field | Required | Description |
@@ -117,7 +123,7 @@ steps:
 
 ### `wait_for_event`
 
-Parks the run until a matching event arrives on `aurelion.events` or the timeout
+Parks the run until a matching event arrives on `au.events` or the timeout
 expires. `timeout` is **required** — infinite waits are not supported.
 
 ```yaml
@@ -175,125 +181,67 @@ independent). Nested list comparison (e.g. lists of dicts) may produce false
 positives or false negatives. Workaround: use top-level scalar predicates only
 for `match`.
 
-The matcher acquires `pg_advisory_lock(_MATCHER_LOCK_KEY)` (defined in
-`matcher.py`) on a dedicated long-lived session at startup, ensuring only one
-replica consumes at a time. A second replica enters a warm-standby sleep loop
+The matcher acquires a session-level `pg_advisory_lock`
+(`core/orchestrator/matcher`) on a dedicated long-lived session at
+startup, ensuring only one replica consumes at a time. A second replica
+enters a warm-standby sleep loop
 (1 s) until the lock is released.
 
-## Worked example: application\_sync
+## Worked example: inventory.normalize.account
 
-End-to-end ingestion pipeline. Triggered by the `connector.result.received` MQ event.
+One-step pipeline that reconciles an ingested account batch. The matcher fires it whenever an `inventory.ingest.batch_received` event for `dataset_type=account` lands; the action reads the batch's lake file and upserts the records into `accounts`.
 
 ```yaml
 pipeline:
-  name: application_sync
+  name: inventory.normalize.account
   version: 1
   schema_version: 1
 
   args:
     type: object
-    required: [application_id, now]
+    required: [batch_id, source, lake_ref]
     properties:
-      application_id: {type: string, format: uuid}
-      now: {type: string, format: date-time}
+      batch_id: {type: string}
+      source:   {type: string}
+      lake_ref: {type: string}
 
   triggers:
     - type: mq
-      routing_key: connector.result.received
-      match: {}
+      routing_key: inventory.ingest.batch_received
+      match:
+        dataset_type: account
       args_from_payload:
-        application_id: application_id
-        now: now
+        batch_id: batch_id
+        source: source
+        lake_ref: lake_ref
 
   steps:
-    - name: reconcile
-      engine: inventory_reconcile
-      action: run
+    - name: upsert
+      engine: inventory_normalize
+      action: account
       args:
-        application_id: "${args.application_id}"
-
-    - name: master_data_apply_person
-      engine: inventory_reconcile
-      action: master_data_apply
-      args:
-        run_id: "${steps.reconcile.result.run_id}"
-        entity_type: person
-      requires: [reconcile]
-
-    - name: master_data_apply_org_unit
-      engine: inventory_reconcile
-      action: master_data_apply
-      args:
-        run_id: "${steps.reconcile.result.run_id}"
-        entity_type: org_unit
-      requires: [reconcile]
-
-    - name: master_data_apply_employee
-      engine: inventory_reconcile
-      action: master_data_apply
-      args:
-        run_id: "${steps.reconcile.result.run_id}"
-        entity_type: employee
-      requires: [reconcile]
-
-    - name: master_data_apply_account
-      engine: inventory_reconcile
-      action: master_data_apply
-      args:
-        run_id: "${steps.reconcile.result.run_id}"
-        entity_type: account
-      requires: [reconcile]
-
-    - name: inventory_sync
-      engine: inventory_sync
-      action: apply
-      args:
-        reconciliation_run_id: "${steps.reconcile.result.run_id}"
-        mode: auto_apply
-      requires:
-        - master_data_apply_person
-        - master_data_apply_org_unit
-        - master_data_apply_employee
-        - master_data_apply_account
-
-    - name: project_eas
-      engine: access_effective
-      action: project_application
-      args:
-        application_id: "${args.application_id}"
-        now: "${args.now}"
-      requires: [inventory_sync]
+        batch_id: ${args.batch_id}
+        source: ${args.source}
+        lake_ref: ${args.lake_ref}
 ```
 
 **Step table**
 
 | Step | Engine | Action | Requires |
 |---|---|---|---|
-| `reconcile` | `inventory_reconcile` | `run` | — |
-| `master_data_apply_person` | `inventory_reconcile` | `master_data_apply` (entity_type=person) | reconcile |
-| `master_data_apply_org_unit` | `inventory_reconcile` | `master_data_apply` (entity_type=org_unit) | reconcile |
-| `master_data_apply_employee` | `inventory_reconcile` | `master_data_apply` (entity_type=employee) | reconcile |
-| `master_data_apply_account` | `inventory_reconcile` | `master_data_apply` (entity_type=account) | reconcile |
-| `inventory_sync` | `inventory_sync` | `apply` (mode=auto_apply) | master_data_apply_* |
-| `project_eas` | `access_effective` | `project_application` | inventory_sync |
-
-**Pipeline args:** `application_id` (UUID), `now` (ISO-8601 datetime for projection timestamp).
+| `upsert` | `inventory_normalize` | `account` | — |
 
 **Trigger payload mapping** (`args_from_payload`):
 
 | Pipeline arg | Payload path | Source |
 |---|---|---|
-| `application_id` | `application_id` | Staged at ingest |
-| `now` | `now` | Server-side timestamp stamped by `engines/ingest/service.py` at emit time |
+| `batch_id` | `batch_id` | The ingest batch id |
+| `source` | `source` | The connector source |
+| `lake_ref` | `lake_ref` | The lake file written by `inventory_ingest` |
 
-Both fields are always present on `connector.result.received` deliveries —
-see [Connector Results](connector-results.md#payload-fields). The pipeline
-can be driven end-to-end by MQ; manual `POST /pipeline-runs` is also valid
-for replay.
+All three fields are present on every `inventory.ingest.batch_received` delivery that wrote a lake file. The pipeline runs automatically on MQ; manual `POST /pipeline-runs` is also valid for replay.
 
-`access_effective.project_application` is registered with `idempotent=True`, so
-the runner is free to retry the `project_eas` step. The fan-out
-`master_data_apply_{person,org_unit,employee}` steps are independently idempotent.
+The `inventory_normalize.account` action upserts on `(application_id, username)`, so the runner is free to retry the `upsert` step.
 
 ## Well-known schema discovery (cross-link)
 
@@ -304,5 +252,5 @@ See [Pipeline Runs API — Well-known discovery](pipeline-runs-api.md#well-known
 
 ## Source of truth
 
-- `aurelion-kernel/pipelines/schema.json` — canonical JSON Schema (Draft 2020-12)
-- `aurelion-kernel/src/platform/orchestrator/loader.py` — YAML loader and template resolver
+- `internal/core/orchestrator/grammar/schema.json` — canonical JSON Schema (Draft 2020-12)
+- `internal/core/orchestrator/loader` — YAML loader and template resolver

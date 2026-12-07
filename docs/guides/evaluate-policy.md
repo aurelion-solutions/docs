@@ -102,12 +102,12 @@ curl -X POST http://localhost:8000/api/v0/policy/evaluate \
 
 Expected: `decision: deny`, signal `lifecycle.terminated`.
 
-### NHI with exposed credential
+### Workload with exposed credential
 
 ```json
 {
   "subject": {
-    "type": "nhi",
+    "type": "workload",
     "status": "active",
     "attributes": {}
   },

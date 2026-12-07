@@ -1,11 +1,8 @@
 # Events (CLI)
 
-The `al events` subcommand surfaces recent domain events from the
-platform API's in-memory ring buffer.
+The `al events` subcommand tails recent domain events.
 
-For the underlying read API see
-[Events and Logs — Read API for recent events](../concepts/events.md#read-api-for-recent-events).
-For the event model and `aurelion.events` topology see
+For the event model and `au.events` topology see
 [Events and Logs](../concepts/events.md).
 
 ## Commands

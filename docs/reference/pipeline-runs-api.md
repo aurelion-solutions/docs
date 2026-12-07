@@ -3,8 +3,8 @@
 REST reference for pipeline definitions, pipeline runs, and well-known discovery
 endpoints. For the YAML grammar see [Pipeline YAML](pipeline-yaml.md).
 
-Source of truth: `aurelion-kernel/src/platform/orchestrator/routes.py` and
-`aurelion-kernel/src/platform/orchestrator/schemas.py`.
+Source of truth: `internal/core/orchestrator/routes_definitions.go` and the
+orchestrator `schemas`.
 
 ## Model
 
@@ -169,10 +169,10 @@ without a kernel connection. See
 
 ## Error shape
 
-All error responses use FastAPI's default shape:
+Error responses carry a JSON object with a message field:
 
 ```json
-{"detail": "<message>"}
+{"message": "<message>"}
 ```
 
 ## CLI
@@ -181,5 +181,5 @@ Full CLI reference: [CLI — Pipelines](../cli/pipelines.md).
 
 ## Source of truth
 
-- `aurelion-kernel/src/platform/orchestrator/routes.py`
-- `aurelion-kernel/src/platform/orchestrator/schemas.py`
+- `internal/core/orchestrator/routes_definitions.go`
+- `internal/core/orchestrator` — run/step schemas

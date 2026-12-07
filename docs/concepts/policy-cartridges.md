@@ -1,168 +1,84 @@
 # Policy Cartridges
 
-A **policy cartridge** is a self-contained YAML file that declares a single
-detection rule: what to look at, when it fires, what severity to assign,
-and what remediation to suggest. Policy cartridges turn detection rules
-into versionable, human-readable artifacts that operators can edit without
-touching engine code.
+A **policy cartridge** is a directory of static files that lives outside the backplane repository and supplies the platform with policies (and pipeline definitions, and per-application configuration). Cartridges turn governance rules into versionable, reviewable artifacts that operators edit in git without touching engine code.
 
-This page explains the conceptual model. For the YAML schema and the DSL
-operator reference, see [Policy Cartridges (reference)](../reference/policy-cartridges.md).
+This page explains the conceptual model. For the file layout, manifest schema, and mechanism contract, see [Policy Cartridges (reference)](../reference/policy-cartridges.md).
 
-## Where policy cartridges live
-
-The monorepo exposes two top-level cartridge directories:
+## What a cartridge contains
 
 ```
-cartridges/
-  lens/                         # runnable, evaluated at scan time
-    access_risk/
-      orphaned_access.yaml
-      unused_access.yaml
-    lifecycle/
-      terminated_subject_access.yaml
-  templates/                    # documentation-only, never loaded
-    sod/
-      toxic_combination.template.yaml
+<cartridges-root>/<id>/
+    pipelines/*.yaml                  ← orchestrator definitions
+    policies/<bucket>/*.meta.json     ← policy manifests
+    policies/<bucket>/*.<ext>         ← mechanism sibling files (.cedar, .rego, .prompt, .yaml)
+    apps/<app_id>/manifest.yaml       ← per-application identity, state machine,
+    apps/<app_id>/account.yaml          descriptor recipe
+    apps/<app_id>/descriptor.yaml
 ```
 
-`cartridges/<namespace>/<policy_type>/*.yaml` is the location the kernel
-loads at runtime. The `<namespace>` segment groups cartridges by the
-product or domain that owns them — `lens/` is one such namespace.
-Everything under `cartridges/templates/` is documentation and is
-intentionally invisible to `FileCartridgeLoader`.
+A cartridge is loaded by `core/cartridges`, a source-agnostic provider. The filesystem backend treats each top-level subdirectory as a cartridge `id`, walks `policies/` recursively, scans `pipelines/` flat, and parses each `apps/<app_id>/` triple. The provider knows nothing about policy semantics or pipeline grammar — it only enumerates ids, materialises files on disk, and reports when something changes. Higher layers consume the contents.
 
-## Anatomy of a policy cartridge
+A future `git` / `oci` / `zip` backend drops in behind the same provider interface: it would fetch and extract into a cached directory, so every consumer still opens files on disk uniformly.
 
-```yaml
-id: lens.access_risk.orphaned_access
-version: 1
-name: Orphaned Access
-description: >
-  Detects active accounts where no corresponding active subject exists.
-policy_type: access_risk
-rule_id: lens.access_risk.orphaned_access
-assessment_strategy: deterministic
-requires:
-  subject.id: string
-condition:
-  equals:
-    fact: subject_not_found
-    value: true
-decision:
-  action: flag_for_review
-  risk_level: high
-finding:
-  title: Orphaned Access Detected
-  severity: high
-  remediation: >
-    Revoke or reassign the access grant.
+## A policy is a manifest plus a sibling file
+
+Each policy is two files that share a basename:
+
+- A **`.meta.json` manifest** — `rule_id`, `version`, `name`, `mechanism`, `tags`, and a free-form `body`.
+- A **mechanism-specific sibling** the handler parses — `.cedar` for Cedar, `.rego` for OPA, `.prompt` for LLM classification, `.yaml` for declarative DSL mechanisms.
+
+```jsonc
+{
+  "rule_id":   "demo.deny_inactive",
+  "version":   1,
+  "name":      "Deny inactive principals",
+  "mechanism": "cedar",
+  "tags":      ["authz", "action:view", "resource:Document"]
+}
 ```
 
-The blocks:
+The manifest's `mechanism` is a free-form string. The platform does not interpret it; the consuming engine validates it against its own allowlist. The sibling file holds the rule body in the mechanism's own language; the handler resolves it relative to the manifest and validates its contents when it prepares the policy.
 
-- **`id`** — unique slug, dotted form `lens.<policy_type>.<name>`.
-- **`policy_type`** — domain family (one of the [PolicyType](policy-engine.md#policy-types) values). Must match the parent directory name.
-- **`assessment_strategy`** — always `deterministic` for runnable cartridges today.
-- **`requires`** — declared input shape. Documentation; not currently enforced at runtime.
-- **`condition`** — a node in the cartridge DSL. The cartridge fires if the condition is `True` against the engine's context dict.
-- **`decision`** — the `Decision` returned to the caller when the cartridge fires. `risk_level` is the source of truth for the resulting finding's severity.
-- **`finding`** — display metadata used by UI and remediation guidance.
+## How a policy is selected and evaluated
 
-## The DSL — what `condition` can do
-
-The condition language is intentionally small. It evaluates against a plain
-context dict and supports seven operators:
-
-| Operator | Form | Meaning |
-|---|---|---|
-| `all` | list of nodes | every child must match |
-| `any` | list of nodes | at least one child must match |
-| `equals` | `{fact, value}` | `context[fact] == value` |
-| `not_equals` | `{fact, value}` | `context[fact] != value` |
-| `is_null` | `{fact}` or `"path"` | `context[fact] is None` |
-| `is_not_null` | `{fact}` or `"path"` | `context[fact] is not None` |
-| `greater_than` | `{fact, value}` | `float(context[fact]) > float(value)` |
-
-Fact paths are dot-separated and resolved against nested dicts:
-`subject.status` looks up `context["subject"]["status"]`.
-
-There is no `less_than`, no string matching, no arithmetic, no
-context-variable thresholds. Severity comes from the `decision` block, not
-from the DSL. If a check needs more expressive power than the DSL provides,
-it does not belong in a cartridge — keep it in Python.
-
-## Severity is owned by the cartridge
-
-For findings produced through the policy-cartridge path, the cartridge YAML
-is the **source of truth** for severity. `ScanEngine` resolves severity
-like this:
-
-1. If `output.decision.risk_level` is set → convert to `SodSeverity` and use that.
-2. Otherwise → fall back to the per-policy `DEFAULT_*_SEVERITY` constant.
-
-The fallback exists for tests that mock `PolicyAssessmentOutput(matched=True)`
-without a `Decision`; in production the cartridge always returns a
-`Decision`, so the YAML always wins.
-
-This means:
-
-- A YAML edit to `cartridges/lens/lifecycle/terminated_subject_access.yaml`
-  changes the severity of new `terminated_subject_access` findings on the
-  next scan. No kernel code change is required.
-- The Python `DEFAULT_*_SEVERITY` constants in
-  `engines/policy_assessment/policy_types/.../evaluator.py` are *not* the
-  authoritative number for cartridge-backed paths. They are defaults of
-  last resort.
-
-## How a policy cartridge gets evaluated
+The `policy_assessment` engine loads every manifest into an in-memory snapshot and dispatches by mechanism to one handler per mechanism class (Cedar, OPA, SoD, …). There is no per-policy wiring code.
 
 ```
-ScanEngine.run()
-    │
-    ▼
-PolicyCartridgeAssessmentService.evaluate_file(path, context)
-    │
-    ├─ FileCartridgeLoader.load_file(path)         # inventory layer
-    │     → CartridgeManifest (Pydantic v2)
-    │
-    ├─ cartridge_manifest_to_request(manifest, context)
-    │     → PolicyAssessmentRequest
-    │
-    └─ PolicyAssessmentDispatcher.evaluate(request)
-          → routes to evaluate_deterministic_cartridge
-          → returns PolicyAssessmentOutput(matched, decision, payload)
+        cartridges.Provider  (.meta.json + sibling artefact)
+                     │
+                     ▼  poll + atomic snapshot swap
+        policy_assessment store
+                     │
+        for every policy: handler.Prepare   (parse / compile once)
+                     │
+                     ▼
+              ready to Evaluate
 ```
 
-Three layers, three responsibilities:
+Selection is a subset test. The caller derives a set of opaque `facets` from its request envelope; a policy applies when its `tags` are a subset of those facets:
 
-- **Inventory** (`src/inventory/policy/cartridges/`) parses YAML and
-  validates the manifest. It does not know what an engine is.
-- **Adapter** (`src/engines/policy_assessment/cartridge_adapter.py`) turns
-  the manifest into an engine request. This is the only direction the
-  layering allows: engine reads from inventory, never the reverse.
-- **Engine** (`src/engines/policy_assessment/strategies/deterministic/cartridge_evaluator.py`)
-  walks the DSL condition against the context and builds the output.
+```
+policy.tags ⊆ request.facets
+```
 
-`ScanEngine` itself never opens a YAML file or instantiates a manifest. It
-only knows the path to the cartridge and the context dict it built from
-loaded scan data.
+A policy with no tags applies everywhere. Facets carry no built-in semantics — if `DE` requests should match an `EU` policy, the caller emits both facets.
+
+`Prepare` runs the one-time expensive work (Cedar parse, OPA compile, prompt-template load). `Evaluate` runs many times and is goroutine-safe. A policy whose `Prepare` fails is dropped from the live snapshot; the rest of the catalogue stays up — which is why a broken policy fails *silently* in production unless local validation catches it first.
+
+## Live reload
+
+A `Watcher` polls the cartridges root by mtime (default 5 s). On a detected change the consuming process reloads: the policy engine rebuilds its snapshot and re-runs `Prepare`; the backplane and worker rebuild the pipeline catalogue from `*.yaml`. No process restart is required. Catalogue churn does not emit MQ events — per-process mtime polling is the design baseline.
 
 ## What policy cartridges are not for
 
-- **Stateful logic.** Mitigation resolution, evidence-hash computation,
-  cross-grant intersection — none of this is expressible in seven
-  operators against a flat dict, and shouldn't be forced.
-- **SoD evaluation.** SoD requires per-rule capability sets, scope buckets,
-  and mitigation precedence. It stays DB-backed; see
-  [Policy Decision Point — SoD stays DB-backed](policy-engine.md#sod-stays-db-backed).
-- **Persistence.** A policy cartridge returns a decision; it does not write
-  findings, emit events, or commit transactions.
-- **Configuration.** A policy cartridge is a *rule*, not a feature flag.
-  Feature flags live in the product layer.
+- **Stateful orchestration.** A policy returns a result; it does not write findings, emit events, or commit transactions. Persisting findings is the `policy_assessment` assess action's job; scan orchestration is the worker's.
+- **Catalog management.** The cartridge provider keeps no in-memory list of every loaded rule — consumers own that.
+- **A write path.** Edits land via filesystem changes; the REST surface over cartridges is read-only.
+- **Configuration.** A policy is a *rule*, not a feature flag. Feature flags live in the product layer.
 
 ## Where to go next
 
-- [Policy Cartridges (reference)](../reference/policy-cartridges.md) — YAML schema, DSL operators, manifest validation rules.
-- [Add a policy cartridge](../guides/add-policy-cartridge.md) — step-by-step guide for adding a new policy cartridge to a kernel checkout.
-- [Policy Cartridge Operations](../operations/policy-cartridge-operations.md) — pre-flight, deploy, verify, and rollback procedure for a running deployment.
+- [Policy Cartridges (reference)](../reference/policy-cartridges.md) — file layout, manifest schema, mechanism sibling-file contract.
+- [Add a policy cartridge](../guides/add-policy-cartridge.md) — step-by-step for adding a new policy.
+- [Policy Cartridge Operations](../operations/policy-cartridge-operations.md) — pre-flight, deploy, verify, and rollback for a running deployment.
+- [Policy Decision Point](policy-engine.md) — how the dispatcher and mechanisms turn a policy into a decision.

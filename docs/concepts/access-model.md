@@ -1,59 +1,47 @@
 # Access Model
 
-Aurelion represents access as a pipeline from raw connector data to a normalized current-state snapshot. Each stage of the pipeline has one responsibility and never replaces another.
+Aurelion represents access in three layers, each with one responsibility. Raw connector data flows in, gets reconciled into accounts, projected into capabilities, and compared against the access a principal *should* hold.
 
-## The pipeline
+## The three layers
 
 ```
-Connector
+Connector data (lake)
     │
-    ▼
-AccessArtifact  ← append-only, raw data
+    ▼  inventory_normalize
+Account            ← the identity in a remote system
     │
-    ▼ (normalization / reconciliation)
-    │
-    ├──→ Resource         ← what is being accessed
-    ├──→ AccessFact       ← who can do what right now
-    └──→ ArtifactBinding  ← audit link: artifact ↔ fact
+    ▼  CapabilityMapping projection
+Capability Grant   ← effective access: who can do what right now
+    ▲
+    │  diff
+Initiative         ← desired access: what a principal should hold
 ```
 
-## AccessArtifact — raw data
-
-When a connector reports that "Ivan has the Admin role in GitHub", this is recorded as an **AccessArtifact**. Artifacts are *append-only*: they are never deleted or modified. They are a chronicle of what connectors have seen.
-
-An artifact carries an `artifact_type` (e.g. `role`, `acl_entry`, `db_grant`) that determines which handler will process it. The payload is arbitrary JSON in the source system's own vocabulary.
-
-## Resource — the normalized target
-
-A **Resource** is the normalized representation of the object being accessed: a repository, a database, a role, a file share. A Resource is unique within an Application by `(resource_type, resource_key)`.
-
-Resources are resolve-or-create: if a resource with that key already exists, the existing record is reused. This makes normalization idempotent.
-
-## AccessFact — current access state
-
-An **AccessFact** is a statement about what exists right now: "Subject X has Action Y on Resource Z." This is *current state*, not history.
-
-Facts are mutable in one direction only: they can be revoked, updated for field drift, but never duplicated on the natural key `(subject_id, account_id, resource_id, action_id)`. If the same fact arrives again, it is reactivated rather than created anew.
-
-## Action — the controlled vocabulary
-
-**Action** is what is permitted. Aurelion uses seven canonical verbs: `read`, `write`, `execute`, `approve`, `admin`, `use`, `own`. This is reference data — connectors and handlers must map their own vocabulary into these terms. An unknown verb is rejected.
+- **Effective access** is what exists right now — the `capability_grants` rows.
+- **Desired access** is what should exist — the `initiatives` rows computed by `access_generate`.
+- Governance is the gap between the two.
 
 ## Account — the identity in the remote system
 
-**Account** is a user account in a specific Application: username, email, status. Accounts are normalized from connector data during reconciliation.
+An **Account** is a user account in a specific Application: username, email, status. Accounts are reconciled from connector data by the `inventory_normalize.account` action, keyed on `(application_id, username)`. An account is the anchor that grants attach to; principals (employee / workload / customer) are matched to accounts by a separate step.
 
-An AccessFact can be linked to an Account or directly to a Subject, depending on how the source system models access.
+## Capability — the controlled vocabulary
 
-## ArtifactBinding — the audit trail
+Raw grants are organisation- and connector-specific. A **Capability** is a stable, business-named slug (`create_vendor`, `approve_payment`) that abstracts the underlying role or privilege away. Capabilities are the vocabulary policies and SoD rules speak. A capability can be narrowed by a **scope** (`approve_payment` up to a limit, `edit_vendor` in a cost center), typed by a scope key.
 
-**ArtifactBinding** links an artifact to what was produced from it: an AccessFact, a Resource, an Account, or a Subject. A binding is created each time an artifact is processed or during reconciliation.
+## Capability Grant — effective access
 
-A binding is an audit thread: it always answers the question "where did this access fact come from?"
+A **Capability Grant** is the projected statement "this account holds capability C, in scope (key, value)". It is produced by the `inventory_normalize.access_grant_record` action, which replays the active `CapabilityMapping` rules against incoming grant records. Each grant is keyed for queries on `(account_id, capability_id, scope_key_id, scope_value)` and for projection idempotency on its lineage key `(source_grant_external_id, source_capability_mapping_id)`.
+
+Capability grants are the queryable "who has what" form that reports, dashboards, and the SoD evaluator read.
+
+## Initiative — desired access
+
+An **Initiative** is a statement that a principal *should* hold an account or a capability, with a justification and a validity window. `access_generate` computes the set of initiatives a principal should have by projecting structural state (employment, org unit), requests, and delegations through cartridge inheritance rules, then diffs against the principal's currently-active initiatives and writes the smallest change set. Initiatives carry the rule that produced them, so the audit trail always answers "why does this access exist?".
 
 ## Where to read more
 
-For per-entity field schemas, REST endpoints, and CLI commands, see the reference pages:
-[Access Artifact](../reference/access-artifacts.md), [Resource](../reference/resources.md),
-[Access Fact](../reference/access-facts.md), [Account](../reference/accounts.md),
-[Artifact Binding](../reference/artifact-bindings.md).
+For per-entity field schemas and endpoints, see the reference pages:
+[Account](../reference/accounts.md), [Capability Grant](../reference/capability-grants.md), [Initiative](../reference/initiatives.md).
+
+For how capabilities are reasoned over, see [Access Analysis](access-analysis.md). For how raw data becomes accounts and grants, see [Reconciliation](reconciliation.md).

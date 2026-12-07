@@ -1,85 +1,73 @@
 # Policy Catalog
 
-Read-only, product-neutral list of every policy known to the platform. The
-endpoint unifies two underlying sources into one shape so that callers do
-not have to know whether a policy is stored in Postgres or on disk.
+Read-only list of every policy known to the platform. A policy is a
+rule loaded from a cartridge and persisted as one `policies` row. Every
+policy — including Segregation of Duties — originates from a cartridge
+file; there is no separate database-authored rule type.
 
 ## Conceptual model
 
-A policy is a definition that produces findings. Every policy is positioned
-on three axes:
+Each policy carries a `mechanism` that selects the evaluation handler
+(`generic` for plain Rego, `sod` for the Segregation-of-Duties
+evaluator, `risk_scoring`, `llm_classification`, …). The cartridge
+manifest supplies the rest of the metadata. For how cartridges load and
+evaluate, see [Policy Cartridges (concepts)](../concepts/policy-cartridges.md).
 
-| Axis | Values |
-|---|---|
-| `policy_type` | `sod`, `access_risk`, `lifecycle`, `nhi`, `privileged_access` |
-| `definition_source` | `db`, `file` |
-| `assessment_strategy` | `deterministic`, `heuristic`, `semantic_assisted`, `hybrid` |
+A policy row is keyed by `(cartridge_ref, rule_id)`. Editing a policy
+means editing its cartridge file and letting the sync loop pick the
+change up — there is no create, update, or delete API.
 
-SoD is **not** a separate category from cartridges. SoD is `policy_type=sod`
-with `definition_source=db`. File-based cartridges are policies with
-`definition_source=file`.
+## `GET /api/v0/policies`
 
-## `GET /api/v0/policies/catalog`
-
-Returns the unified catalog.
+Returns the catalog, newest cartridge revision per rule.
 
 ### Query parameters
 
-None.
+| Name | Type | Default | Notes |
+|---|---|---|---|
+| `cartridge_ref` | string | — | Filter to one cartridge. |
+| `mechanism` | string | — | Filter by mechanism (`generic`, `sod`, …). |
+| `include_inactive` | bool | `false` | Include policies with `is_active=false`. |
+| `limit` | int | `100` | Page size. |
+| `offset` | int | `0` | Page offset. |
 
-### Response — `PolicyCatalogResponse`
+### Response — `ListResponse`
 
 | Field | Type | Notes |
 |---|---|---|
-| `items` | `PolicyCatalogItem[]` | All policies, sorted by `policy_type`, then `definition_source`, then `name`, then `id` |
+| `items` | `Policy[]` | One entry per matching policy. |
+| `total` | int | Total matching rows, ignoring `limit`/`offset`. |
+| `limit` | int | Echoed page size. |
+| `offset` | int | Echoed page offset. |
 
-### `PolicyCatalogItem`
+### `Policy`
 
 | Field | Type | Notes |
 |---|---|---|
-| `id` | string | Stable identifier. SoD rules use `sod.rule.<code>`. File cartridges use the manifest `id` (e.g. `lens.access_risk.orphaned_access`). |
-| `name` | string | Human-readable name |
-| `description` | string \| null | Optional |
-| `policy_type` | enum | See axes above |
-| `definition_source` | enum | `db` or `file` |
-| `assessment_strategy` | enum | See axes above |
-| `status` | enum | `active`, `inactive`, or `available` (see below) |
-| `version` | int \| null | Cartridge manifest version. `null` for DB-backed SoD rules. |
-
-### Sources
-
-| Source | Origin | `policy_type` | `definition_source` | `assessment_strategy` | `status` |
-|---|---|---|---|---|---|
-| SoD rule | `sod_rules` table | `sod` | `db` | `deterministic` | `active` if `is_enabled=true`, else `inactive` |
-| File cartridge | `cartridges/lens/**/*.yaml` | from manifest | `file` | from manifest | always `available` |
-
-Templates under `cartridges/templates/**` are intentionally excluded — they
-are skeletons, not runnable policies.
-
-### Out of scope
-
-The catalog is a list, not a control plane. It does **not** expose:
-
-- mitigations
-- findings
-- per-application coverage
-- matched scan results
-- editing or toggle APIs
-
-Editing SoD rules continues to go through the `POST /api/v0/sod-rules/apply`
-endpoint (see [CLI — Access Analysis](../cli/access-analysis.md) for the
-config-as-code workflow). File cartridges are not editable via
-the API by design.
+| `id` | UUID | Primary key. |
+| `cartridge_ref` | string | The cartridge the rule came from. |
+| `rule_id` | string | Stable rule identifier (e.g. `lens.access_risk.orphaned_access`). |
+| `name` | string | Human-readable name. |
+| `description` | string \| null | Optional prose. |
+| `mechanism` | string | Selects the evaluation handler. |
+| `severity` | string \| null | Optional default severity. |
+| `owner_team` | string \| null | Optional owning team. |
+| `tags` | string[] | Facets used to coarse-filter applicable policies. |
+| `version` | int | Cartridge manifest version. |
+| `is_active` | bool | Whether the rule is currently live. |
+| `meta` | object | Mechanism-specific payload, passed through untouched. |
 
 ## API
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/v0/policies/catalog` | Unified policy list |
+| `GET` | `/api/v0/policies` | List policies (filterable, paginated). |
+| `GET` | `/api/v0/policies/:id` | Fetch one policy by id. |
 
-The endpoint is read-only. It emits one INFO log per call under the
-`inventory.policy.catalog` component (`computed`) and emits no events.
+Both endpoints are read-only. Every change to a policy comes from a
+cartridge edit picked up by the sync loop.
 
 ## CLI
 
-No CLI surface. The endpoint is consumed directly by REST clients.
+No CLI surface for the catalog itself. To evaluate a single policy
+decision from the shell, see [CLI — Policy](../cli/policy.md).

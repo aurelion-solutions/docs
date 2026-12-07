@@ -1,32 +1,27 @@
 # Capability Grant
 
-Persisted projection rows produced by the CapabilityProjector: "subject S holds capability C, derived from effective grant E via mapping M, optionally narrowed by a scope key/value pair." Capability grants are the queryable form of the capability projection that powers reports, dashboards, and the SoD evaluator.
+Persisted projection rows produced by the access projector: "this account holds capability C, in scope (key, value), derived from grant record G via mapping rule M." Capability grants are the queryable "who has what" form that powers reports, dashboards, and the SoD evaluator.
 
-Read-only. The projector is the only writer; there is no public write surface.
+Read-only. The `inventory_normalize.access_grant_record` action is the only writer; there is no public write surface.
 
-See [Access Analysis](../concepts/access-analysis.md) for how mappings produce these rows.
+See [Access Analysis](../concepts/access-analysis.md) for how mappings produce these rows, and [Reconciliation](../concepts/reconciliation.md) for the projection flow.
 
 ## Key fields
 
 | Field | Type | Notes |
 |---|---|---|
-| `id` | int | Primary key |
-| `subject_id` | UUID | The subject that holds the capability |
-| `capability_id` | int | FK to `Capability` |
+| `id` | UUID | Primary key |
+| `account_id` | UUID | The account that holds the capability. Principals are matched to accounts separately. |
+| `capability_id` | UUID | The granted capability |
 | `application_id` | UUID | Application the underlying grant lives in |
-| `scope_key_id` | int \| null | FK to the capability's `CapabilityScopeKey`, when scoped |
-| `scope_value` | string \| null | Resolved scope value (e.g. cost centre, amount limit) |
-| `source_effective_grant_id` | UUID | The EAS row this projection derives from |
-| `source_capability_mapping_id` | int | The mapping rule that fired |
-| `is_active` | boolean | False once the source grant is tombstoned or the mapping deactivates |
+| `scope_key_id` | UUID | The capability's scope key |
+| `scope_value` | string \| null | Resolved scope value (e.g. cost centre, amount limit). `null` means GLOBAL in that scope-key dimension. |
+| `source_grant_external_id` | string | The source grant record this projection derives from |
+| `source_capability_mapping_id` | UUID | The mapping rule that fired |
+| `observed_at` | datetime | When the projection last observed this grant |
+| `tombstoned_at` | datetime \| null | Non-null once the source grant is no longer observed; the row is kept for audit |
 
-## API
+Two keys govern the row:
 
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/api/v0/capability-grants` | List with filters; **400** if no narrowing filter is supplied |
-| `GET` | `/api/v0/capability-grants/{id}` | Get by ID |
-
-`GET /capability-grants` accepts `subject_id`, `capability_id`, `scope_key_id`, `scope_value`, `application_id`, `source_effective_grant_id`, `source_capability_mapping_id`, `active_only` (default `true`), `limit` (1–500, default 100), and `offset`.
-
-At least one of `subject_id`, `capability_id`, `application_id`, `source_effective_grant_id`, or `source_capability_mapping_id` is required. Calls with no narrowing filter return **400 Bad Request** to prevent unbounded full-table scans against a projection that grows with EAS size. `scope_key_id` and `scope_value` alone do not narrow enough — combine them with one of the required filters.
+- **Natural key** — `(account_id, capability_id, scope_key_id, scope_value)`, for "who has what" queries.
+- **Lineage key** — `(source_grant_external_id, source_capability_mapping_id)`, for projection idempotency: re-running the projector upserts on this key rather than duplicating.

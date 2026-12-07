@@ -7,7 +7,7 @@ the CLI, and their editor.
 
 ## What it does
 
-- Browses **applications** registered in the kernel and the **connector instances** whose tags match each application.
+- Browses **applications** registered in the platform and the **connector instances** that carry every tag of each application.
 - Browses **inventory** (currently: customers) through a lazy-loaded tree.
 - Browses **pipeline runs** by status and drills into per-run and per-step detail panels.
 - Validates **pipeline YAML** offline against a bundled JSON Schema — autocomplete and structural checks work without a kernel connection.

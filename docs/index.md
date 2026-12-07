@@ -1,7 +1,7 @@
 # Aurelion Documentation
 
-Aurelion is an identity governance and access platform with a kernel
-(Python/FastAPI), a VS Code extension (Engineering Studio), and a CLI.
+Aurelion is an identity governance and access platform with a Go backend
+(the backplane), a VS Code extension (Engineering Studio), and a CLI.
 This documentation covers all three.
 
 ## Where to start
@@ -16,7 +16,6 @@ This documentation covers all three.
 | Onboard an employee | [Onboard an employee](guides/onboard-employee.md) |
 | Evaluate a policy decision | [Evaluate a policy decision](guides/evaluate-policy.md) |
 | Add a policy cartridge | [Add a policy cartridge](guides/add-policy-cartridge.md) |
-| Register an LLM model | [Register an LLM model](guides/register-llm-model.md) |
 | Look up a REST entity | the [Reference](reference/persons.md) section |
 | Run a deployment | [Operations overview](operations/overview.md) |
 
@@ -33,7 +32,7 @@ The site follows the [Diátaxis](https://diataxis.fr/) structure:
 
 This site documents three components:
 
-- **aurelion-kernel** — the Python/FastAPI backend (REST API, database, event bus, projection runtimes).
+- **aurelion-backplane** — the Go backend (REST API, database, message queue, capability engines) running as a single process.
 - **aurelion-engineering-studio** — the VS Code extension that browses platform state from the IDE.
 - **aurelion-cli** — the `al` Typer client used in scripts and runbooks.
 

@@ -14,6 +14,12 @@ Errors go to stderr. Exit code `1` on API or connection error; exit code `2`
 on client-side parameter validation (e.g. an invalid UUID, or `--args` that
 is not a JSON object), surfaced either by Typer or by the command itself.
 
+An API error prints a short reason: the backend's `detail` for a `4xx`, a
+generic "failed to handle the request" for a `5xx`. The full response is
+appended to `cli.log` in the CLI's app directory
+(`~/Library/Application Support/aurelion/` on macOS, `~/.config/aurelion/`
+on Linux). An unreachable API prints `Couldn't reach the backend at <url>`.
+
 See also: [Pipeline Runs API](../reference/pipeline-runs-api.md),
 [Pipeline YAML](../reference/pipeline-yaml.md),
 [Pipeline Orchestrator concepts](../concepts/pipeline-orchestrator.md).
@@ -61,8 +67,8 @@ Calls `GET /api/v0/pipelines/{name}`. Response is a `PipelineDetail`
 `404` → `Pipeline '<name>' not loaded` printed to stderr; exit code `1`.
 
 ```bash
-al pipelines show application_sync
-al pipelines show application_sync --format json
+al pipelines show inventory.normalize.account
+al pipelines show inventory.normalize.account --format json
 ```
 
 ---
@@ -96,7 +102,7 @@ Text output — one line per run:
 
 ```bash
 al pipelines runs list
-al pipelines runs list --pipeline application_sync
+al pipelines runs list --pipeline inventory.normalize.account
 al pipelines runs list --status completed --status failed --limit 25
 ```
 
@@ -165,7 +171,7 @@ Error mapping:
 |---|---|
 | `404` | `Pipeline '<name>' not loaded` on stderr; exit `1` |
 | `422` with a `detail` field | `Invalid args: <detail>` on stderr; exit `1` |
-| `422` without `detail`, or any other non-2xx | Generic `API error <code>: <body>`; exit `1` |
+| `422` without `detail`, or any other non-2xx | `API error <code>: <reason>`; exit `1` |
 
 Text output:
 
@@ -177,9 +183,9 @@ created=<true|false>
 ```
 
 ```bash
-al pipelines run application_sync
-al pipelines run application_sync --args '{"application_id": "..."}'
-al pipelines run application_sync --version 1 --args '{}' --format json
+al pipelines run inventory.normalize.account
+al pipelines run inventory.normalize.account --args '{"batch_id": "...", "source": "...", "lake_ref": "..."}'
+al pipelines run inventory.normalize.account --version 1 --args '{}' --format json
 ```
 
 ---
@@ -202,7 +208,7 @@ Error mapping:
 |---|---|
 | `404` | `Pipeline run not found` on stderr; exit `1` |
 | `409` | Kernel `detail` printed verbatim (e.g. run is already in a terminal state); exit `1` |
-| Other non-2xx | Generic `API error <code>: <body>`; exit `1` |
+| Other non-2xx | `API error <code>: <reason>`; exit `1` |
 
 Text output:
 
@@ -236,7 +242,7 @@ Error mapping:
 |---|---|
 | `404` | `Pipeline run not found` on stderr; exit `1` |
 | `409` | Kernel `detail` printed verbatim (e.g. source run is not in a retryable state); exit `1` |
-| Other non-2xx | Generic `API error <code>: <body>`; exit `1` |
+| Other non-2xx | `API error <code>: <reason>`; exit `1` |
 
 Text output:
 

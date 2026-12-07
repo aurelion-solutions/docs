@@ -34,12 +34,12 @@ nav:
       - Access Model: concepts/access-model.md
       - Normalization: concepts/normalization.md
       - Reconciliation: concepts/reconciliation.md
-      - Declarative Access Planning: concepts/access-planning.md
       - Policy Decision Point: concepts/policy-engine.md
       - Policy Cartridges: concepts/policy-cartridges.md
+      - External Evidence Projection: concepts/evidence-projection.md
       - Access Analysis: concepts/access-analysis.md
       - LLM Platform: concepts/llm-platform.md
-      - Notifications: concepts/notifications.md
+      - Finding Explanation: concepts/finding-explanation.md
       - Pipeline Orchestrator: concepts/pipeline-orchestrator.md
       - Idempotency and Reclaim: concepts/idempotency-and-reclaim.md
       - Heartbeat Architecture: concepts/heartbeat-architecture.md
@@ -51,7 +51,6 @@ nav:
       - Run reconciliation: guides/run-reconciliation.md
       - Onboard an employee: guides/onboard-employee.md
       - Evaluate a policy decision: guides/evaluate-policy.md
-      - Register an LLM model: guides/register-llm-model.md
       - Add a policy cartridge: guides/add-policy-cartridge.md
       - Cancel a pipeline run: guides/cancel-pipeline-run.md
       - Retry a failed pipeline run: guides/retry-failed-run.md
@@ -65,60 +64,42 @@ nav:
       - API Conventions: api/overview.md
       - Identity:
           - Person: reference/persons.md
-          - Employee: reference/employees.md
+          - Employment: reference/employments.md
           - Employee Record: reference/employee-records.md
           - Org Unit: reference/org-units.md
-          - NHI: reference/nhi.md
+          - Workload: reference/workloads.md
           - Customer: reference/customers.md
-          - Subject: reference/subjects.md
+          - Principal: reference/principals.md
       - Access:
           - Account: reference/accounts.md
-          - Resource: reference/resources.md
-          - Action: reference/actions.md
-          - Access Artifact: reference/access-artifacts.md
-          - Access Fact: reference/access-facts.md
-          - Artifact Binding: reference/artifact-bindings.md
           - Capability Grant: reference/capability-grants.md
-          - Effective Grant: reference/effective-grants.md
+          - Secret Inventory: reference/secret-inventory.md
+          - Consent Inventory: reference/consent-inventory.md
       - Governance:
           - Initiative: reference/initiatives.md
           - Ownership Assignment: reference/ownership-assignments.md
-          - Access Usage Fact: reference/access-usage-facts.md
           - Threat Fact: reference/threat-facts.md
       - Detection:
           - Policy Catalog: reference/policy-catalog.md
           - Policy Cartridges: reference/policy-cartridges.md
-          - Capability Preview: reference/capability-preview.md
-          - Analytics: reference/analytics.md
-          - Deterministic Report: reference/deterministic-report.md
+          - External Evidence Projection: reference/evidence-projection.md
+          - Finding Explanation: reference/finding-explanation.md
       - Engineering Studio:
           - Configuration: reference/engineering-studio-configuration.md
           - Commands and Views: reference/engineering-studio.md
       - Platform:
           - Application: reference/applications.md
           - Connector Instance: reference/connectors.md
-          - Reconciliation: reference/reconciliation.md
-          - Access Apply: reference/access-apply.md
-          - Access Plan API: reference/access-plan-api.md
-          - Connector Descriptor: reference/connector-descriptor.md
-          - Connector Results: reference/connector-results.md
+          - Estate: reference/estate.md
           - Pipeline Orchestrator:
               - YAML grammar: reference/pipeline-yaml.md
               - Runs API: reference/pipeline-runs-api.md
               - Action registry: reference/engine-action-registry.md
               - Events: reference/pipeline-events.md
           - Secrets: reference/secrets.md
-          - Storage Providers: reference/storage-providers.md
           - Data Lake: reference/data-lake.md
-          - Logs: reference/logs.md
-          - LLM Model: reference/llm-model.md
-          - LLM Execution Profile: reference/llm-execution-profile.md
-          - Notifications: reference/notifications.md
-          - Runtime settings: reference/runtime-settings.md
       - CLI:
-          - Access Analysis: cli/access-analysis.md
           - Events: cli/events.md
-          - Lake: cli/lake.md
           - Pipelines: cli/pipelines.md
           - Policy: cli/policy.md
 
@@ -126,14 +107,11 @@ nav:
       - Overview: operations/overview.md
       - Administration: admin/overview.md
       - Message Queue Topology: operations/message-queue.md
-      - Notifications: operations/notifications.md
       - Runbooks:
-          - Access Plan: operations/access-plan.md
           - Policy Cartridge Operations: operations/policy-cartridge-operations.md
           - Engineering Studio Troubleshooting: guides/engineering-studio-troubleshooting.md
       - Runtimes:
-          - Platform API: operations/platform-api.md
-          - Log Buffer Consumer: operations/mq-log-consumers.md
-          - Log Buffer Cleanup: operations/log-buffer-cleanup.md
-          - MQ EAS Projection Consumer: operations/mq-eas-projection-consumer.md
+          - Backplane API: operations/platform-api.md
           - LLM Runtime: operations/llm-runtime.md
+          - SIEM Transmitter: operations/log-siem-transmitter.md
+          - Dev Log Projector: operations/log-dev-projector.md

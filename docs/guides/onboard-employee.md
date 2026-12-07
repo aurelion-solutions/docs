@@ -1,15 +1,21 @@
 # How to onboard an employee
 
-This guide covers creating an employee identity in Aurelion manually via the API. In production, employees are typically ingested from HR systems via connectors and the employee record composition resolver. This guide is useful for testing and for environments without a live HR connector.
+This guide creates an employee identity in Aurelion manually via the API. In production, employees are typically ingested from HR systems through connectors and resolved from [Employee Records](../reference/employee-records.md). The manual flow here is useful for testing and for environments without a live HR connector.
+
+## Prerequisites
+
+- The backplane API reachable at `http://localhost:8000`
+- `curl` (or any HTTP client)
+- Optionally the `al` CLI for read-back
 
 ## The identity hierarchy
 
-An employee requires two records:
+An employee is two records:
 
-1. **Person** — the reusable human profile root
-2. **Employee** — the canonical internal identity, linked to the Person
+1. **Person** — the durable human record (one per individual).
+2. **Employment** — one working period of that Person at one org unit. The Employment is what access decisions and policies attach to, via its [Principal](../reference/principals.md).
 
-These are two separate API calls. You cannot create an Employee without a Person.
+A Person can hold several Employments (concurrent masks, or career history). You cannot create an Employment without an existing Person.
 
 ## Step 1: Create a Person
 
@@ -18,78 +24,108 @@ curl -X POST http://localhost:8000/api/v0/persons \
   -H "Content-Type: application/json" \
   -d '{
     "external_id": "emp-001",
-    "description": "Jane Doe"
+    "full_name": "Jane Doe"
   }'
 ```
 
-Save the returned `id` — you will need it in the next step.
+`external_id` and `full_name` are both required (1..255 characters). A duplicate `external_id` returns `409`. Save the returned `id` for the next step.
 
 ```json
 {
   "id": "aaaa0000-0000-0000-0000-000000000001",
   "external_id": "emp-001",
-  "description": "Jane Doe"
+  "full_name": "Jane Doe",
+  "created_at": "2026-01-15T09:00:00Z",
+  "updated_at": "2026-01-15T09:00:00Z"
 }
 ```
 
-## Step 2: Create an Employee
+## Step 2: Create an Employment
 
 ```bash
-curl -X POST http://localhost:8000/api/v0/employees \
+curl -X POST http://localhost:8000/api/v0/employments \
   -H "Content-Type: application/json" \
   -d '{
     "person_id": "aaaa0000-0000-0000-0000-000000000001",
-    "description": "Jane Doe"
+    "code": "active",
+    "start_date": "2026-01-15T00:00:00Z"
   }'
 ```
+
+`person_id`, `code`, and `start_date` are required. `code` is a tenant-defined lifecycle label (`active`, `probation`, `notice_period`, …), free text up to 64 characters.
 
 ```json
 {
   "id": "bbbb0000-0000-0000-0000-000000000002",
   "person_id": "aaaa0000-0000-0000-0000-000000000001",
-  "is_locked": false,
-  "description": "Jane Doe",
-  "org_unit_id": null
+  "code": "active",
+  "start_date": "2026-01-15T00:00:00Z",
+  "created_at": "2026-01-15T09:00:00Z",
+  "updated_at": "2026-01-15T09:00:00Z"
 }
 ```
 
-To bind the employee to an org unit at creation time, include `org_unit_id` in the body. Unknown id → `404 "Org-unit not found"`. See the [Employee reference](../reference/employees.md#post-apiv0employees) for the full schema.
+To bind the employment to an org unit, include `org_unit_id` in the body. See the [Employment reference](../reference/employments.md#post-apiv0employments) for the full schema.
+
+Common failures:
+
+| Condition | Status |
+|---|---|
+| `person_id` references no Person | `400` (`person not found`) |
+| `org_unit_id` references no Org Unit | `400` (`org-unit not found`) |
+| `end_date` before `start_date` | `400` |
 
 ## Step 3: Add attributes (optional)
 
-Attributes are key-value pairs used by the Policy Decision Point for rule evaluation. Common attributes: `department`, `employment_status`, `risk_score`, `mfa_enrolled`.
+Employment attributes are period-specific tags (`job_title`, `manager_external_id`, `department_label`). Stable per-person facts live on the Person instead.
 
 ```bash
-curl -X POST http://localhost:8000/api/v0/employees/bbbb0000-0000-0000-0000-000000000002/attributes \
+curl -X POST http://localhost:8000/api/v0/employments/bbbb0000-0000-0000-0000-000000000002/attributes \
   -H "Content-Type: application/json" \
-  -d '{"key": "department", "value": "engineering"}'
+  -d '{"key": "job_title", "value": "Senior Engineer"}'
 
-curl -X POST http://localhost:8000/api/v0/employees/bbbb0000-0000-0000-0000-000000000002/attributes \
+curl -X POST http://localhost:8000/api/v0/employments/bbbb0000-0000-0000-0000-000000000002/attributes \
   -H "Content-Type: application/json" \
-  -d '{"key": "employment_status", "value": "active"}'
+  -d '{"key": "department_label", "value": "engineering"}'
 ```
 
-Attributes are unique per employee by key. Adding a duplicate key returns `409`.
+Adding a key that already exists replaces its value.
 
 ## Step 4: Verify
 
 ```bash
-al employees get bbbb0000-0000-0000-0000-000000000002
-al employees attributes bbbb0000-0000-0000-0000-000000000002
+al persons get aaaa0000-0000-0000-0000-000000000001
+curl http://localhost:8000/api/v0/persons/aaaa0000-0000-0000-0000-000000000001/employments
 ```
 
-## Locking an employee
+The person-scoped listing returns every employment of the Person; add `/active` to get only those active right now.
 
-To lock an employee (block access without deleting the record):
+## Blocking access
+
+Locking is not a field on the Employment — it lives on the [Principal](../reference/principals.md), the kind-agnostic point where access is granted or revoked:
 
 ```bash
-curl -X PATCH http://localhost:8000/api/v0/employees/bbbb0000-0000-0000-0000-000000000002 \
+curl -X POST http://localhost:8000/api/v0/principals/<principal-id>/lock \
   -H "Content-Type: application/json" \
-  -d '{"is_locked": true}'
+  -d '{"reason": "offboarding in progress"}'
 ```
 
-The PDP checks `is_locked` as part of lifecycle rules. A locked employee will typically receive a `deny` decision regardless of their access facts.
+`POST /api/v0/principals/{id}/unlock` clears the lock. The Principal whose `principal_employment_id` matches this Employment is the one to lock.
 
-## From source systems: EmployeeRecord
+## Ending an employment
 
-If you are ingesting employees from an HR system or directory service, the flow is different: the connector creates **EmployeeRecord** entries, and the composition resolver maps them to canonical Employee records based on attribute matching rules. The manual steps above bypass this — use them only when you need direct control.
+When the working period ends, close it rather than deleting the row:
+
+```bash
+curl -X POST http://localhost:8000/api/v0/employments/bbbb0000-0000-0000-0000-000000000002/end \
+  -H "Content-Type: application/json" \
+  -d '{"end_date": "2026-09-30T00:00:00Z"}'
+```
+
+This re-derives the Principal's status. Ending an already-ended employment returns `400`.
+
+## What's next
+
+- [Employment reference](../reference/employments.md) — full schema and endpoints
+- [Identity Model concept](../concepts/identity-model.md) — how Person, Employment, Workload, and Principal fit together
+- For source-system ingestion, see [Employee Records](../reference/employee-records.md)

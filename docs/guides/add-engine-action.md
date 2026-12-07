@@ -1,132 +1,133 @@
 # How to add a new engine action
 
-Use this guide when you have implemented a new capability in an engine slice
-and want pipelines to be able to call it as an orchestrated step.
+Use this guide when you have implemented a new capability in an engine
+slice and want pipelines to call it as an orchestrated step.
 
 ## What you need
 
-- A target engine slice (e.g. `engines/foo`) with the business logic already
-  implemented in that engine's `service.py`.
-- An `actions.py` module inside the engine slice, or willingness to create one.
-- Familiarity with the engine-action contract described in
+- A target engine slice (e.g. `internal/engines/foo`) with the business
+  logic already implemented in that engine's `service.go`.
+- An `actions/<action>` package inside the engine slice, or willingness
+  to create one.
+- Familiarity with the engine-action contract in
   [`../reference/engine-action-registry.md`](../reference/engine-action-registry.md).
 
-## Step 1 — Define args and result schemas
+## Step 1 — Define the args and result structs
 
-Create Pydantic v2 models for the action's inputs and outputs.  Keep them in
-`actions.py` (or in a dedicated `schemas.py` if the slice already has one):
+The handler's input and output are plain Go structs with JSON tags. The
+registry unmarshals the step's raw args map into the input struct and
+marshals the output struct back onto the step row.
 
-```python
-from pydantic import BaseModel, ConfigDict
+```go
+package bar
 
+// BarArgs is the input contract for foo.bar.
+type BarArgs struct {
+	TargetID string `json:"target_id"`
+	DryRun   bool   `json:"dry_run"`
+}
 
-class FooBarArgs(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    target_id: str
-    dry_run: bool = False
-
-
-class FooBarResult(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    processed: int
-    skipped: int
+// BarResult is the output contract for foo.bar.
+type BarResult struct {
+	Processed int `json:"processed"`
+	Skipped   int `json:"skipped"`
+}
 ```
 
-`frozen=True` prevents accidental mutation inside the action body.  Both models
-must be Pydantic v2 `BaseModel` subclasses — no hand-written JSON Schema.
-Full rules are in
-[`../reference/engine-action-registry.md#pydantic-contract`](../reference/engine-action-registry.md#pydantic-contract).
+## Step 2 — Provide a JSON Schema for the args
 
-## Step 2 — Write the async action function
+The registry validates the raw args map against a JSON Schema before
+unmarshalling. Expose it from the action package:
 
-The function signature is fixed by the registry contract:
+```go
+func Schema() []byte {
+	return []byte(`{
+	  "type": "object",
+	  "required": ["target_id"],
+	  "properties": {
+	    "target_id": {"type": "string"},
+	    "dry_run":   {"type": "boolean"}
+	  },
+	  "additionalProperties": false
+	}`)
+}
+```
 
-```python
-from src.platform.orchestrator.registry import ActionContext
+## Step 3 — Write the handler
 
+The handler signature is fixed by the registry contract: it takes the
+typed args and an `ActionContext`, and returns the typed result plus an
+error.
 
-async def bar(ctx: ActionContext, args: FooBarArgs) -> FooBarResult:
-    result = await ctx.session.execute(...)  # call your service / repo
-    return FooBarResult(processed=result.count, skipped=0)
+```go
+func bar(args BarArgs, ctx registry.ActionContext) (BarResult, error) {
+	// ctx carries: Ctx, Tx, Log, Events, PipelineRunID, StepRunID,
+	// Attempt, WorkerID.
+	count, err := doWork(ctx.Ctx, ctx.Tx, args.TargetID)
+	if err != nil {
+		return BarResult{}, err
+	}
+	return BarResult{Processed: count}, nil
+}
 ```
 
 Rules:
 
-- The function **must** be `async`.
-- The signature **must** be exactly `(ctx: ActionContext, args: YourArgsModel)`.
-- The return type **must** be a Pydantic model.
-- Use `ctx.session` for any DB I/O — do **not** open a new session.
-- Do **not** call `ctx.session.commit()`.  The runner owns the transaction.
+- Use `ctx.Tx` for DB I/O — the runner owns the transaction; do not open
+  your own or commit.
+- Emit domain envelopes through `ctx.Events` (the `au.events`
+  sink), only from the engine's service path.
+- Return an error to fail the step. The runner decides retry per the
+  step's `retry` policy.
 
-## Step 3 — Register with the decorator
+## Step 4 — Decide whether the action is idempotent
 
-Apply `@register_action` directly above the function:
-
-```python
-from src.platform.orchestrator.registry import register_action
-
-@register_action(engine="foo", action="bar", idempotent=True)
-async def bar(ctx: ActionContext, args: FooBarArgs) -> FooBarResult:
-    ...
-```
-
-The `engine` key follows the dotted naming rule:
-
-- Top-level slices use a plain slug: `engine="foo"`.
-- Sub-slices use dotted notation: `engine="policy_assessment.sod"`.
-- No spaces, no hyphens, no URL path separators.
-
-Full naming rules are in
-[`../reference/engine-action-registry.md#engine-key-naming`](../reference/engine-action-registry.md#engine-key-naming).
-
-## Step 4 — Decide on `idempotent=`
-
-`idempotent=True` is mandatory in the current phase.  Before you set it,
-verify the action actually satisfies the contract:
-
-| Situation | What to do |
-|---|---|
-| Running the action twice with identical args produces the same observable end state (e.g. status-guarded UPDATE, insert-or-ignore, lake scan dedup). | Set `idempotent=True` — you are done. |
-| The action has a side effect that is not naturally deduplicated. | Make it deduplicated first (add a status guard, a UNIQUE constraint, or a pre-check), then set `idempotent=True`. |
-| You cannot make it idempotent without significant refactoring. | Do not merge it yet — the contract is a hard requirement. |
+Register the action as idempotent only if running it twice with
+identical args produces the same observable end state (status-guarded
+UPDATE, insert-or-ignore, lake-scan dedupe). A side-effecting action that
+is not naturally deduplicated must be made deduplicated first, or
+registered as non-idempotent so the runner does not retry it on transient
+failure (this is exactly how `noop.emit` is treated — a retry would
+publish a second envelope).
 
 See
 [`../concepts/idempotency-and-reclaim.md#the-contract`](../concepts/idempotency-and-reclaim.md#the-contract)
-for the formal definition and real-world examples.
+for the formal definition.
 
-## Step 5 — Wire registration via side-effect import
+## Step 5 — Register at the composition root
 
-The `@register_action` decorator runs at import time and adds the action to the
-global `ACTION_REGISTRY`.  This means `actions.py` must be imported at least
-once during executor startup, or the action will be invisible to the runner.
+Engines register their handlers at composition time. `cmd/worker` is the
+single composition root for every action that runs in a pipeline:
 
-Ensure that the executor bootstrap (or your engine's `__init__.py`) includes
-an import of `actions.py`:
-
-```python
-# engines/foo/__init__.py  (or the executor entrypoint)
-from engines.foo import actions as _  # noqa: F401  side-effect import
+```go
+registry.MustRegister(reg,
+	"foo", "bar",
+	bar.Schema(),
+	bar.bar,            // registry.Handler[BarArgs, BarResult]
+)
 ```
 
-Full details on bootstrap order are in
-[`../reference/engine-action-registry.md#the-decorator`](../reference/engine-action-registry.md#the-decorator).
+The `engine` key follows the dotted naming rule: top-level slices use a
+plain slug (`foo`); sub-slices use dotted notation
+(`policy_assessment.sod`). No spaces, hyphens, or path separators. Full
+naming rules are in
+[`../reference/engine-action-registry.md#engine-key-naming`](../reference/engine-action-registry.md#engine-key-naming).
 
-## Step 6 — Add unit and integration tests
+## Step 6 — Add tests
 
 Two tests are the minimum:
 
-1. **Registry presence** — import `actions.py`, then assert that
-   `ACTION_REGISTRY.get(("foo", "bar"))` is not `None`.  This catches a
-   missing import at startup.
-2. **Happy-path dispatch** — call `ACTION_REGISTRY.dispatch("foo", "bar", args,
-   ctx)` in a test that supplies a real DB session (or a mock).  Assert the
-   returned `FooBarResult` matches expected values.
+1. **Registry presence** — register the action and assert
+   `reg.Dispatch("foo", "bar", …)` resolves the handler rather than
+   returning an unknown-action error.
+2. **Happy-path dispatch** — call `Dispatch` with a raw args map and an
+   `ActionContext` carrying a test transaction; assert the returned
+   result map matches expected values.
 
 ## Step 7 — Use it in a YAML pipeline
 
-Add a step to a pipeline definition in `aurelion-kernel/pipelines/`:
+Add a step to a pipeline definition under the cartridge's `pipelines/`
+directory:
 
 ```yaml
 name: foo_workflow
@@ -142,7 +143,7 @@ steps:
     engine: foo
     action: bar
     args:
-      target_id: "{{ trigger.payload.target_id }}"
+      target_id: "${trigger.payload.target_id}"
       dry_run: false
     next: done
 
@@ -155,6 +156,6 @@ The `engine_call` step type and its `args` templating are described in
 
 ## See also
 
-- [`../reference/engine-action-registry.md`](../reference/engine-action-registry.md) — full decorator and contract reference
-- [`../concepts/idempotency-and-reclaim.md`](../concepts/idempotency-and-reclaim.md) — why idempotency is required and how to achieve it
+- [`../reference/engine-action-registry.md`](../reference/engine-action-registry.md) — full registry and contract reference
+- [`../concepts/idempotency-and-reclaim.md`](../concepts/idempotency-and-reclaim.md) — why idempotency matters and how to achieve it
 - [`../reference/pipeline-yaml.md`](../reference/pipeline-yaml.md) — YAML grammar for pipelines that call engine actions

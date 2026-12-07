@@ -2,6 +2,8 @@
 
 Secret metadata and values stored in a configured provider backend (file, Vault, etc.). The API stores metadata; values live only in the provider. Providers are the named backends that secrets are stored in.
 
+This is the value store. For the posture inventory of credentials and certificates discovered across governed systems — which records facts and findings, never values — see [Secret Inventory](secret-inventory.md).
+
 ## Secret fields
 
 | Field | Type | Notes |

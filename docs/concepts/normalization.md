@@ -1,69 +1,63 @@
 # Normalization
 
-Normalization is the path raw connector data takes to become a normalized access graph. It is an ingest-time operation: it runs each time data arrives from a connector.
+Normalization is the path raw connector data takes to become canonical inventory. It happens inside the `inventory_normalize` actions, one record at a time, as a batch is reconciled.
 
 ## Why it exists
 
-Each source describes access in its own language. In an ACL: `verb=admin`. In SAP: `tcode=FB01`. In a database: `GRANT SELECT ON table`. Aurelion has one action vocabulary (`read`, `write`, `execute`, `admin`, `use`, `own`). Normalization translates.
+Each source describes access in its own language. In an ACL: `verb=admin`. In SAP: `tcode=FB01`. In a database: `GRANT SELECT ON table`. Aurelion has one action vocabulary (`read`, `write`, `execute`, `admin`, `use`, `own`). A capability mapping's `action_slug` filter speaks that vocabulary, so the raw verb must be translated to it before a grant can match a rule.
 
-## The pipeline
+The same is true for identity: a source identifies a person by an employee number, an email, or a login. Normalization resolves those source-specific identifiers to one canonical `Person` and `Employment`.
+
+## Where it runs
+
+Normalization is not a separate runtime. It is the per-record work each normalize action does while reconciling a lake batch:
 
 ```
-Raw payload
+lake record
     │
     ▼
-[1] AccessArtifact → written as-is (append-only)
+[1] validate required payload fields (e.g. application_id, username)
     │
     ▼
-[2] Normalizer function (pure) → translates to NormalizedAccess
+[2] translate source vocabulary → canonical (action slug, attributes)
     │
     ▼
-[3] Resource → resolve-or-create by external_id
+[3] resolve the canonical entity (Person, Account, Resource, …)
     │
     ▼
-[4] AccessFact → created by natural key (with SAVEPOINT)
-    │
-    ▼
-[5] ArtifactBinding → links artifact to fact and resource
+[4] upsert the inventory row on its natural key
 ```
 
-Step 2 is a pure function with no I/O. Everything else touches the database.
+For the full batch-level flow and the matching that drives steps 3–4, see [Reconciliation](reconciliation.md).
 
 ## Idempotency
 
-The pipeline can be run any number of times with the same data — the result does not change:
+Each step is replay-safe:
 
-- `AccessArtifact` — append-only; each call creates a new row
-- `Resource` — resolve-or-create; an existing resource is reused without modification
-- `AccessFact` — on a duplicate natural key, the existing row is returned silently
-- `ArtifactBinding` — always new (bound to the specific artifact)
+- An already-processed source record is skipped (the `employee` action records `employment_record_matches`).
+- An entity that already exists is resolved and reused, not duplicated.
+- An inventory row that already exists is upserted on its natural key — `(application_id, username)` for accounts, the grant lineage key for capability grants.
 
-## Normalizer contract
+So a normalize action can run over the same batch any number of times with the same result.
 
-Each source (ACL, SAP, LDAP, ...) provides:
+## The action contract
 
-1. **A pure normalizer function** — translates the source payload into `NormalizedAccess`. An unknown verb or type raises a typed error; there are no silent fallbacks.
+Each `inventory_normalize` action:
 
-2. **An orchestrator service** — calls Inventory services in the right order. It emits no events of its own — events are emitted by the Inventory services it calls.
-
-## Normalization vs reconciliation
-
-| | Normalization | Reconciliation |
-|---|---|---|
-| When | On each connector data arrival | On demand / schedule |
-| What it does | Translates a single payload into an access fact | Synchronizes the full state of an Application |
-| Scope | One artifact | The entire Application |
-| Can revoke | No | Yes |
-
-Normalization is a building block. Reconciliation is a full sync.
+1. Reads the batch's lake file via `platform/storage`.
+2. Translates and resolves each record as above.
+3. Writes within the pipeline step's transaction — a record reconciles fully or not at all.
+4. Emits per-entity events through its service layer (for example `inventory.account.*`), never directly from the action body.
 
 ## Events emitted
 
-The normalization pipeline emits no `normalization.*` events of its own. The orchestrator is pure composition — each Inventory service it calls emits its own event when state changes. This avoids redundant events with no new information.
+A normalize action emits no `normalization.*` events of its own. It is composition: each inventory write emits its own event when state changes, which avoids redundant events that carry no new information.
 
 | Event | When |
 |---|---|
-| `inventory.access_fact.created` | New fact written |
-| `resource.created` | New resource resolved |
-| `access_artifact.created` | Artifact recorded |
-| `artifact_binding.created` | Binding created |
+| `inventory.person.created` | A new Person is resolved |
+| `inventory.employment.created` / `.updated` / `.ended` | An Employment is reconciled |
+| `inventory.employee_record.matched` / `.unmatched` | A source record is or is not resolved to an employment |
+| `inventory.org_unit.created` / `.updated` | An org-unit node is reconciled |
+
+For the canonical envelope and the two-bus model, see [Events and Logs](events.md).

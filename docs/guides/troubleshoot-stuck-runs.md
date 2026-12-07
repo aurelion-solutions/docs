@@ -14,10 +14,10 @@ expected and you need to diagnose why it has not progressed.
 
 | Observed state | Likely cause |
 |---|---|
-| `status=pending` for more than a few seconds | No executor is consuming the queue.  Check executor liveness. |
+| `status=pending` for more than a few seconds | No worker slot is consuming the queue.  Check worker liveness. |
 | `status=running` with a stale `last_heartbeat_at` | The worker crashed.  The reclaim sweep will recover the run automatically within ~10 s. |
 | `status=awaiting_event` past the expected wake-up time | The matching event was never published, or the `match` expression does not satisfy the payload. |
-| `status=cancelling` for more than a few seconds | The current step is in a tight CPU loop with no `await` points; executor cannot honour the cancel signal.  Rare — capture logs and force-fail. |
+| `status=cancelling` for more than a few seconds | The current step is in a tight loop with no yield points; the worker cannot honour the cancel signal.  Rare — capture logs and force-fail. |
 | `status=failed` with `error=event_timeout` | The waiter expired.  This is not a stuck run — it is a correctly failed run.  Retry or fix the upstream signal. |
 
 ## Inspect the run
@@ -35,10 +35,10 @@ al pipelines runs get 00000000-0000-0000-0000-000000000001 --format json
 Fields that matter for diagnosis:
 
 - `status` — where the run is in its lifecycle.
-- `last_heartbeat_at` — the last time the executor wrote a heartbeat.  If this
-  is more than `EXECUTOR_HEARTBEAT_SECONDS` in the past, the worker may be
-  gone.
-- `worker_id` — which executor slot owns the run.  `null` on `awaiting_event`
+- `last_heartbeat_at` — the last time the worker slot refreshed its heartbeat.
+  If this is more than ~10 s in the past, the slot may be gone and the run is
+  due for reclaim.
+- `worker_id` — which worker slot owns the run.  `null` on `awaiting_event`
   is normal.
 - `current_step` — the step the run was last seen executing or waiting at.
 - `error` — populated on failure; `event_timeout` points to the waiter guide.
@@ -65,26 +65,25 @@ Useful observations:
 - A step with `status=awaiting_event` alongside the run itself confirms a
   waiter is parked.
 
-## Check executor liveness
+## Check worker liveness
 
-The executor publishes `executor.process.heartbeat` events to the bus every
-`EXECUTOR_HEARTBEAT_SECONDS` seconds.  If no such events appear for more than
-two heartbeat intervals, the executor process is down.
+Each worker slot registers itself in the worker registry and refreshes its
+heartbeat on a tick. List the live slots:
 
-Check the liveness event stream in your log sink or MQ monitor.  The event
-schema is documented in
-[`../reference/pipeline-events.md#executor-liveness`](../reference/pipeline-events.md#executor-liveness).
+```bash
+curl -s http://localhost:8000/api/v0/workers | jq '.items'
+```
 
-The `EXECUTOR_HEARTBEAT_SECONDS` setting and its defaults are in
-[`../reference/runtime-settings.md`](../reference/runtime-settings.md).
+A slot whose heartbeat is older than ~15 s is dropped from the registry. If the
+list is empty, no worker process is running — start `cmd/worker` (set
+`AURELION_WORKER_SLOTS` for concurrency).
 
-For a conceptual overview of how the two heartbeat layers (DB row vs MQ event)
-interact, see
+For how the heartbeat and reclaim sweep interact, see
 [`../concepts/heartbeat-architecture.md`](../concepts/heartbeat-architecture.md).
 
 ## Check beat and matcher
 
-The API process (not the executor) owns the beat sweep and the event matcher.
+The backplane process (not the worker) owns the beat sweep and the event matcher.
 
 - **Beat** fires every tick and transitions timed-out waiters to
   `failed_timeout`, reclaims stale runs, and fires schedule triggers.
@@ -107,9 +106,9 @@ Work through the following decision tree:
 
 **Worker crash, stale heartbeat** — wait 10 s and re-inspect.  The reclaim
 sweep will mark the prior attempt `aborted`, insert a new attempt, and the run
-will re-enter `pending`.  If it stays `running` after 30 s, the executor is
+will re-enter `pending`.  If it stays `running` after 30 s, the worker is
 down — restart it.  Pending and reclaimed runs are picked up automatically on
-executor restart.
+worker restart.
 
 **`awaiting_event`, past expected wake-up** — cancel the run, diagnose the
 matcher expression and the upstream payload (see
@@ -117,11 +116,11 @@ matcher expression and the upstream payload (see
 fix the YAML or the upstream publisher, then retry (see
 [`./retry-failed-run.md`](./retry-failed-run.md)).
 
-**`pending` with no executor** — confirm the executor process is running and
+**`pending` with no worker** — confirm a worker process is running and
 consuming from the queue.  Restart if down.
 
 **`cancelling` stuck** — the step in `current_step` is not yielding.  Capture
-the executor logs (search for `worker_id`), then cancel the run via
+the worker logs (search for `worker_id`), then cancel the run via
 `POST /api/v0/pipeline-runs/{run_id}/cancel` a second time if the transition
 still has not completed after the next heartbeat.  File an issue with the log
 capture.
@@ -129,13 +128,12 @@ capture.
 **`failed` with `error=event_timeout`** — not stuck; properly failed.  Retry
 once the upstream signal system is confirmed healthy.
 
-**Genuine bug** — cancel the run, capture executor and API logs, file an issue.
+**Genuine bug** — cancel the run, capture worker and backplane logs, file an issue.
 Do not retry until the root cause is understood.
 
 ## See also
 
-- [`../concepts/heartbeat-architecture.md`](../concepts/heartbeat-architecture.md) — two-heartbeat model, reclaim mechanics
+- [`../concepts/heartbeat-architecture.md`](../concepts/heartbeat-architecture.md) — worker heartbeat model, reclaim mechanics
 - [`../concepts/idempotency-and-reclaim.md`](../concepts/idempotency-and-reclaim.md) — why reclaim is safe and how it interacts with idempotency
-- [`../reference/pipeline-events.md`](../reference/pipeline-events.md) — run-level, step-level, and executor liveness events
-- [`../reference/runtime-settings.md`](../reference/runtime-settings.md) — `EXECUTOR_HEARTBEAT_SECONDS` and related tunables
+- [`../reference/pipeline-events.md`](../reference/pipeline-events.md) — run-level and step-level events
 - [`../cli/pipelines.md`](../cli/pipelines.md) — full CLI command reference for run inspection

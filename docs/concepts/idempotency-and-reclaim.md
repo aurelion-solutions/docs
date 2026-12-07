@@ -48,15 +48,13 @@ effects that have not yet occurred must happen exactly once.
 Three patterns appear in the codebase. Each handles a different kind
 of side effect.
 
-**Lake-level dedup.** Actions that write to the Iceberg data lake
-first scan for already-written rows before writing. The reconciliation
-`inventory_sync` action, for example, performs a DuckDB batch scan against
-`normalized.access_facts` to find items whose `reconciliation_delta_item_id`
-is already present. Items found in the lake are marked `applied` in
-Postgres without a redundant write; the Iceberg writer only touches
-items not yet present. A crash after the Iceberg commit but before the
-Postgres status update is therefore safe: the next attempt sees the
-row in the lake and skips the write.
+**Lake-level dedup.** Actions that write to the data lake first
+anti-join against what is already there before writing. The
+`inventory_ingest` action, for example, hashes each record and asks the
+lake which `(external_id, hash)` pairs are new or changed; it writes
+only that subset. A re-pushed identical batch produces no lake write at
+all. A crash after a lake write but before the audit row lands is safe:
+the next attempt re-hashes, finds nothing changed, and writes nothing.
 
 **Status-guarded UPDATE.** Every status-changing UPDATE on orchestrator
 tables (`pipeline_runs`, `step_runs`) includes a WHERE clause that

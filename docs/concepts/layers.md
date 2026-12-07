@@ -3,19 +3,19 @@
 Aurelion is built as a three-layer pyramid. Layers define what each part owns and who can call whom. Dependencies flow downward only — upper layers know about lower ones, never the reverse.
 
 ```
-┌───────────────────────────────────────────────┐
-│  Engines (Layer 2)                            │  engines and orchestrators
-│  inventory_reconcile · ingest · access_apply  │
-│  access_effective · policy_assessment         │
-│  access_analysis · access_plan                │
-├───────────────────────────────────────────────┤
-│  Inventory (Layer 1)                          │  domain data and its API
-│  persons · accounts · access facts ...        │
-│  access_model · policy · assessment           │
-├───────────────────────────────────────────────┤
-│  Platform (Layer 0)                           │  infrastructure
-│  connectors · logs · secrets · DB · llm       │
-└───────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────┐
+│  Engines (Layer 2)                                  │  capabilities
+│  inventory_ingest · inventory_discover              │
+│  inventory_import · inventory_normalize             │
+│  access_generate · policy_assessment                │
+├─────────────────────────────────────────────────────┤
+│  Inventory (Layer 1)                                │  domain data and its API
+│  persons · accounts · capability_grants ...         │
+│  capabilities · policies · findings                 │
+├─────────────────────────────────────────────────────┤
+│  Platform (Layer 0)                                 │  infrastructure
+│  connectors · logs · secrets · DB · storage · llm   │
+└─────────────────────────────────────────────────────┘
 ```
 
 ## Platform
@@ -26,13 +26,13 @@ This is where the connector instance registry, RabbitMQ clients, secret provider
 
 ## Inventory
 
-The primary source of truth for domain data. Everything Aurelion stores long-term lives here: people, NHIs, accounts, resources, access facts, artifacts.
+The primary source of truth for domain data. Everything Aurelion stores long-term lives here: people, principals, accounts, employments, org units, capabilities, grants, initiatives, policies, findings.
 
-Inventory is grouped into three sub-areas:
+Inventory groups several concerns:
 
-- **`access_model/`** — the business access vocabulary: capabilities, capability mappings, capability grants.
-- **`policy/`** — policy definitions: SoD rules, conditions.
-- **`assessment/`** — assessment results: findings, mitigations, feedback, scan runs.
+- **Identity** — persons, principals, employments, employee records, org units, customers, workloads.
+- **Access** — accounts, capabilities, capability mappings, capability grants, initiatives.
+- **Governance** — policies, policy assessment runs, findings.
 
 Inventory is not just CRUD. It accepts changes, emits domain events, and upholds invariants through its service layer. But it does not orchestrate multi-step processes — that is the job of the layer above.
 
@@ -42,14 +42,12 @@ Engines actively *do* something with data: ingest, reconcile, project, assess, o
 
 Current engines:
 
-- **`ingest`** — connector result ingestion (ingress).
-- **`inventory_reconcile`** — set-diff between observed and current state per application (ingress).
-- **`inventory_sync`** — applies the reconciliation delta into the lake's `normalized.access_facts` table (ingress / internal).
-- **`access_effective`** — builds and maintains the current factual access picture (Effective Access Store).
-- **`policy_assessment`** — evaluates policy against facts and context, returning a `PolicyAssessmentOutput` / `Decision`. Has two strategies: `deterministic` (YAML rule-pack) and `semantic_assisted` (semantic evidence extraction over `platform/llm`).
-- **`access_analysis`** — batch / retrospective analysis of existing access state (capability projection, SoD scans, findings).
-- **`access_plan`** — live orchestration of intents to change or validate access: employee requests, JML events, manager and admin actions, remediation, SoD mitigation, API/import-driven operations. Delegates to `policy_assessment`, `access_effective`, `access_apply`, and (later) workflow.
-- **`access_apply`** — applies access changes to external systems (egress).
+- **`inventory_ingest`** — the single lake writer: hashes raw records, anti-joins against the lake, writes only changed revisions, emits `inventory.ingest.batch_received`.
+- **`inventory_discover`** — orchestrates a connector pull and tracks the run until it completes.
+- **`inventory_import`** — bulk import of records that bypass a live connector.
+- **`inventory_normalize`** — projects raw lake records into the canonical business vocabulary: persons and employments, accounts, capability grants, org units.
+- **`access_generate`** — computes the initiatives a principal *should* hold by projecting structural state and cartridge inheritance rules, then diffs against current initiatives.
+- **`policy_assessment`** — evaluates policy against facts and context, returning a `Decision` or generative `ProjectedFacts`. Mechanisms include `generic` (Rego), `sod`, `risk_scoring`, and `llm_classification` (semantic evidence over `platform/llm`).
 
 ## Where to put new code
 
@@ -62,19 +60,19 @@ Current engines:
 
 ## Multi-transport action pattern
 
-Engine actions that can be triggered from more than one place follow this invariant: **business logic lives in `service.py`, and three thin transports invoke the same service method.**
+Engine actions that can be triggered from more than one place follow this invariant: **business logic lives in `service.go`, and thin transports invoke the same service method.**
 
 ```
               ┌─────────────────────────────┐
-              │   service.py — one impl     │
+              │   service.go — one impl     │
               └──────────────┬──────────────┘
                              │
         ┌────────────────────┼────────────────────┐
         ▼                    ▼                    ▼
    REST handler        Pipeline action       MQ matcher
-   (routes.py)         (engine_actions/)     (subscription wiring)
+   (routes.go)         (engine action)       (trigger binding)
 ```
 
-Each transport is responsible only for parsing its input (HTTP body / step args / event payload) and shaping its response. None of them owns business behaviour. Adding a fourth transport (CLI, gRPC, scheduled task) must not require a parallel reimplementation of the logic.
+Each transport is responsible only for parsing its input (HTTP body / step args / event payload) and shaping its response. None of them owns business behaviour. Adding another transport (CLI, scheduled task) must not require a parallel reimplementation of the logic.
 
-The replan path in `access_plan` is the canonical example — the same `create_plan_for_subject` service method is reachable through `POST /plans`, through a pipeline action node, and through the MQ replan matcher subscribed to `subject.*.changed` events.
+The ingest-to-normalize path is the canonical example. `inventory_ingest` accepts records over `POST /api/v0/ingest` and over the AMQP ingest exchange — two transports onto one service. The resulting `inventory.ingest.batch_received` event then drives the matching `inventory_normalize` action through an MQ-triggered pipeline, a third transport onto that engine.

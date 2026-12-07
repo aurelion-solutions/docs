@@ -56,7 +56,7 @@ A `200 OK` response looks like:
 {
   "run_id": "00000000-0000-0000-0000-000000000001",
   "status": "cancelling",
-  "pipeline_name": "application_sync",
+  "pipeline_name": "inventory.normalize.account",
   "pipeline_version": "1.0.0",
   "created_at": "2026-05-01T10:00:00Z",
   "updated_at": "2026-05-01T10:01:30Z"

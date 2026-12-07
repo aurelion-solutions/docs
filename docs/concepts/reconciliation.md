@@ -1,123 +1,77 @@
 # Reconciliation
 
-Reconciliation answers one question: *what changed in this Application since the last sync?*
+Reconciliation answers one question: *given the latest raw data a connector pushed, what should Inventory look like?* It turns deduplicated lake records into resolved Postgres inventory — people, employments, accounts, capability grants.
 
-Two engines split the responsibility:
+Reconciliation is not a batch job you trigger. It is continuous and event-driven: every time a fresh batch lands in the lake, the matching normalize action runs and converges Inventory toward the new raw state.
 
-- **`inventory_reconcile`** stages the diff: it computes what created, updated, or revoked rows would be needed and persists them as `delta_items`.
-- **`inventory_sync`** applies the diff: it writes approved deltas into the `normalized.access_facts` Iceberg table.
-
-The split is intentional — staging is reversible, applying is not.
-
-## The idea
-
-Think of two sets:
-
-- **What should exist** — the rows that follow from the latest raw snapshot.
-- **What exists now** — the active rows in Inventory for this Application.
-
-Reconciliation is a set-diff between them:
+## The trigger chain
 
 ```
-Should exist: {A, B, C, D}
-Exists now:   {B, C, E}
-
-→ Create: A, D
-→ Keep:   B, C  (if fields have not drifted)
-→ Revoke: E
+connector / POST /ingest
+        │
+        ▼
+inventory_ingest  ──(writes only changed records)──►  data lake
+        │
+        ▼  inventory.ingest.batch_received
+pipeline matcher
+        │
+        ▼  one-step pipeline per dataset_type
+inventory_normalize action
+        │
+        ▼
+Postgres inventory  (persons, employments, accounts, capability_grants)
 ```
 
-This applies for one Application per run.
+`inventory_ingest` is the single lake writer. It hashes each record, anti-joins against the lake's current state, and writes only the new and changed rows — then emits `inventory.ingest.batch_received`. A pipeline bound to that event by `dataset_type` fires a one-step pipeline whose single step is the matching normalize action.
 
-## Two entity types
+## One action per dataset type
 
-A reconciliation run is parameterised by `entity_type`:
+A normalize action reads the batch's lake file and reconciles its records into the corresponding inventory slice. Each action owns one `dataset_type`:
 
-| `entity_type` | What it diffs | Delta target |
+| `dataset_type` | Normalize action | Reconciles into |
 |---|---|---|
-| `access_fact` | Effective access grants per `(subject, account, resource, action)` | `normalized.access_facts` (Iceberg) |
-| `account` | Account rows per `(application_id, username)` | `accounts` Postgres table |
+| `employee` | `inventory_normalize.employee` | `persons`, `person_attributes`, `employments`, `employment_record_matches` |
+| `account` | `inventory_normalize.account` | `accounts` |
+| `access_grant_record` | `inventory_normalize.access_grant_record` | `capability_grants` |
+| `orgunit` | `inventory_normalize.orgunit` | `org_units` |
 
-Both share the same run-state machine and the same delta-item table — only the handler and the apply target differ.
+Each action is idempotent. A record already processed is skipped; a record that maps to an existing row upserts it on the inventory natural key rather than duplicating.
 
-## How it works
+## Matching, not blind upsert
 
-**Step 1. Read raw snapshot from the lake.** All Iceberg-backed raw tables are queried by snapshot id, not by per-row reads. The pipeline streams rows in `fetchmany` batches (controlled by `reconciliation_fetch_batch_size`).
+The interesting part of reconciliation is resolving raw records to the right Postgres entity. Two kinds of matching drive it.
 
-**Step 2. Dispatch by handler.** Each handler turns lake rows into normalized candidates:
+**Person and employment matching** (the `employee` action). The action loads the active `employee_provider_mappings` for the source provider and uses them to resolve a `Person`:
 
-- `access_fact` runs the artifact-type-specific handlers (`role`, `acl_entry`, `db_grant`, …) over `raw.access_artifacts`.
-- `account` runs `AccountHandler.compute_delta` over `raw.accounts`.
+- A *determinator* mapping locates a Person by a known attribute. On a miss against a primary provider, a new Person is created.
+- An *upstream* mapping locates a Person by an already-recorded key/value.
+- If neither lands a Person, the record is left unresolved and counted.
 
-**Step 3. Load current state.** Live Inventory rows are loaded for comparison. For `access_fact` this means active `AccessFact` rows in `normalized.access_facts`; for `account` it means rows in the `accounts` Postgres table.
+Once the Person is resolved, mapped attributes are upserted, an `Employment` is selected or created, and one `employment_record_matches` row records that this source record has been processed — the per-record idempotency key.
 
-**Step 4. Set-diff.** The handler produces five operations: `create`, `update`, `revoke`, `reactivate`, `noop`.
+**Capability projection** (the `access_grant_record` action). The action loads every active `CapabilityMapping` rule and, for each grant record, resolves the `Account` by `(application_id, username)` and runs the projector: an `application_id` filter, an `action_slug` filter, a resource match, and scope-value resolution. Matching rules produce `capability_grants` rows, upserted by their lineage key `(source_grant_external_id, source_capability_mapping_id)`. These rows are the projected effective access that policies and reports read.
 
-**Step 5. Emit result.** A run emits a sequence of events on `aurelion.events`: `reconciliation.run.started`, `reconciliation.delta.created`, and either `reconciliation.run.completed` (success) or `reconciliation.run.failed` (failure). See [Events and Logs](events.md#reconciliation-event-ordering) for ordering semantics.
+## Why effective access is a projection
 
-## Lake-first for master data
+Raw grants are unfit for business reasoning. A grant says "this account holds role `AP_VENDOR_EDIT` in ERP" — useful for audit, useless for asking "can this person approve payments?". `CapabilityMapping` rules translate raw grants into stable, business-named capabilities; the `access_grant_record` action replays those rules every time grant data lands and writes the result. See [Access Analysis](access-analysis.md) for how capabilities are reasoned over.
 
-All five master-data entities — `persons`, `employees`, `org_units`, `access_artifacts`, and `accounts` — follow the same lake-first path. Bulk endpoints write raw rows directly to an Iceberg table (`raw.<entity>`) and return a `{row_count, snapshot_id}` envelope; reconciliation runs read that lake snapshot, diff against Postgres, and persist delta items.
+## Idempotency
 
-The shape:
+The whole chain can replay safely:
 
-```
-                connector / bulk POST
-                          │
-                          ▼
-                    raw.<entity> (Iceberg snapshot)
-                          │
-                          ▼
-              inventory_reconcile run
-                          │
-                          ├──→  delta_items
-                          ▼
-              inventory_sync apply
-                          │
-                          ▼
-        normalized.access_facts  /  accounts (PG)
-```
+- `inventory_ingest` writes nothing when no record changed, so a re-pushed identical batch is a no-op.
+- The `employee` action skips records already in `employment_record_matches`.
+- The `account` action upserts by `(application_id, username)`.
+- The `access_grant_record` action upserts by grant lineage key.
 
-This shape means a connector can publish a snapshot, walk away, and never need to coordinate with the kernel for the diff to be picked up later.
-
-## Run modes
-
-A run takes a `mode` parameter that controls what happens after the diff is materialised:
-
-- `review` (default) — persist delta items, leave the run in `pending_apply`. Apply is a separate step (`POST /inventory-reconciles/runs/{id}/apply`).
-- `dry_run` — persist delta items, mark the run `dry_run_completed`. No apply will follow.
-- `auto_apply` — persist delta items, then immediately delegate to `inventory_sync` to write the result. The same request handles both phases under the same advisory lock.
-
-The diff itself is mode-agnostic. Mode only changes the terminal status and whether downstream apply runs as part of the same request.
-
-## Apply
-
-Reconciliation only stages a diff. Writing the resulting rows — and emitting `inventory.access_fact.*` or `inventory.account.*` events — is owned by `inventory_sync`. This split is intentional:
-
-- `inventory_reconcile` must not depend on apply-side semantics. The slice is forbidden by an architecture invariant from importing `inventory_sync` symbols except in `routes.py`, which is the single allowed bridge for `auto_apply`.
-- Apply owns the mandatory `preflight_recover_already_written` step that runs on every attempt before any new Iceberg write, so a crashed previous run never produces duplicate rows.
-- Apply is the sole emitter of the per-row inventory events.
-
-`inventory_sync` exposes a narrow `sync_single_fact(descriptor, op, event_key)` API used by the declarative-planning path (see [Access Planning](access-planning.md)). Wire-level idempotency is provided by `event_key = hash(plan_item_id, op)`, stored as a column on `normalized.access_facts`.
-
-See [Reconciliation reference / Apply runs](../reference/reconciliation.md#apply-runs) for the API surface.
-
-## Concurrency
-
-Only one run per `(application_id, entity_type)` can be in flight at a time. The kernel takes a Postgres advisory lock keyed on that pair for the duration of the run; a concurrent attempt is rejected with `409 Conflict` rather than serialised. Different applications run in parallel, as do `account` and `access_fact` runs for the same application.
-
-## Handlers
-
-The dispatch step is pluggable: one handler per `artifact_type` for `access_fact` runs, plus `AccountHandler` for `account` runs. Each handler is stateless — it receives raw rows and returns a list of normalized candidates. New connectors usually mean a new handler, not a change to the engine.
-
-For the catalog of built-in handlers and the handler contract, see [Reconciliation reference — Handlers](../reference/reconciliation.md#handlers).
-
-## Transaction ownership
-
-The reconciliation engine does not commit. That is the caller's responsibility: the REST route commits on success, the CLI goes through the API.
+A normalize action runs inside the step's transaction, so a record either reconciles fully or not at all.
 
 ## Where it lives
 
-`src/engines/inventory_reconcile/` and `src/engines/inventory_sync/` — Engines layer. Neither engine adds migrations or owns ORM models; they use Inventory services.
+The normalize actions live under `inventory_normalize` in the Engines layer; they read the lake through `platform/storage` and write to the Inventory slices. They emit per-entity events (`inventory.person.created`, `inventory.employment.created`, `inventory.employee_record.matched`, …) through their service layer. To set reconciliation in motion, push data: `POST /api/v0/ingest`, or have a connector publish records onto the ingest exchange.
 
-To run: `POST /api/v0/inventory-reconciles/runs` or `al inventory-reconcile run`.
+## See also
+
+- [Normalization](normalization.md) — translating a single raw payload into the canonical action vocabulary.
+- [Capability Grant](../reference/capability-grants.md) — the projected effective-access record.
+- [Event Flow](event-flow.md) — how the `inventory.ingest.batch_received` trigger fires a pipeline.

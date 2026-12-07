@@ -8,108 +8,128 @@ For the semantic split between event types see
 
 ## Connection
 
-| Setting | Default | Env override |
-|---|---|---|
-| Host | `localhost` | `AURELION_MQ__HOST` |
-| Port | `5672` | `AURELION_MQ__PORT` |
-| Username | `guest` | `AURELION_MQ__USERNAME` |
-| Password | `guest` | `AURELION_MQ__PASSWORD` |
-
-AMQP URL: `amqp://<user>:<pwd>@<host>:<port>/`.
-
-The defaults match the `docker-compose.yml` infrastructure under
-`aurelion-kernel/`.
+The AMQP URL and the exchange / queue names come from the secret store
+(the `mq` block in `.secrets.json`), not from environment variables. The
+local-development defaults point at `amqp://guest:guest@localhost:5672/`,
+matching the Postgres + RabbitMQ infrastructure the backplane expects.
 
 ## Exchanges
 
-Every exchange is **topic** and **durable**.
+Every exchange is **durable**, and **topic** unless the table says otherwise.
 
-| Exchange | Default name | Env override | Owner | Purpose |
-|---|---|---|---|---|
-| Events | `aurelion.events` | `AURELION_MQ__EVENTS_EXCHANGE` | `platform/events/` | Immutable domain events. Projection consumers (EAS, SoD) read from here. |
-| Logs | `aurelion.logs` | `AURELION_MQ__LOGS_EXCHANGE` | `platform/logs/` | Operational telemetry: app logs, audit, inference logs. |
-| Connector commands | `aurelion.connectors.commands` | `AURELION_MQ__CONNECTOR_COMMANDS_EXCHANGE` | `engines/reconciliation/connectors/` | Outbound commands from the kernel to connectors. |
-| Connector responses | `aurelion.connectors.responses` | `AURELION_MQ__CONNECTOR_RESPONSES_EXCHANGE` | `engines/reconciliation/connectors/` | Connector → kernel responses. |
-| Connector registry | `aurelion.connectors.registry` | — | `engines/reconciliation/connectors/` | Connector registration and heartbeat events. |
+| Exchange | Default name | Secret key | Purpose |
+|---|---|---|---|
+| Events | `au.events` | `events_exchange` | Immutable domain events. The orchestrator matcher and normalize actions consume from here. |
+| Logs | `au.logs` | `logs_exchange` | Operational telemetry, audit, and inference logs. |
+| Ingest | `au.ingest` | — | Raw records published by connectors, one record per message; consumed by `ingester`. |
+| Connector tasks | `au.connectors.tasks` | `connector_tasks_exchange` | Signed tasks from the backplane to connectors. A **direct** exchange. |
+| Connector results | `au.connectors.results` | `connector_results_exchange` | What connectors answer: "taken" and the signed results. |
+| Connector heartbeats | `au.connectors.heartbeats` | `connector_heartbeats_exchange` | Signed heartbeats from registered connectors. |
+| Connector packages | `au.connectors.packages` | `connector_packages_exchange` | Files the backplane hands to a connector that asked, in signed parts. A **direct** exchange. |
 
 ## Queues
 
-### Log fan-out — `aurelion.logs`
+### Log fan-out — `au.logs`
 
 Two durable queues fan out from the logs exchange, each bound to `#`
 (every routing key):
 
 | Queue | Consumer | Purpose |
 |---|---|---|
-| `aurelion.logs.siem` | External SIEM forwarder | Long-term retention, alerting. |
-| `aurelion.logs.buffer` | Log Buffer Consumer runtime | Short-term PostgreSQL buffer for operator inspection and the `/log-buffer` read API. |
+| `au.logs.siem` | `log-siem-transmitter` | Forwards every log event to the configured SIEM sink. The production delivery path. |
+| `au.logs.buffer` | `log-dev-projector` | Pushes events into an in-memory ring exposed over HTTP for local inspection. Dev only; no persistence. |
 
-See [Log Buffer Consumer](mq-log-consumers.md) for the buffer
-runtime; see [Log Buffer Cleanup](log-buffer-cleanup.md) for retention.
+See [SIEM Transmitter](log-siem-transmitter.md) for the production path
+and [Dev Log Projector](log-dev-projector.md) for the dev viewer.
 
-### Connector registration
+### Ingest — `au.ingest`
 
-The registry exchange is consumed by the registration queue
-`aurelion.connectors.registration`, bound to `connector.registered` and
-`connector.heartbeat` routing keys.
+The durable queue `au.ingest.records` is bound to the ingest
+exchange (routing key = `dataset_type`). Replicas of `ingester` compete
+for this queue; AMQP sharding distributes deliveries across them.
+
+### Connector heartbeats
+
+The heartbeat exchange is consumed by the queue
+`au.connectors.backplane.heartbeats` (secret key `connector_heartbeats_queue`),
+bound to `#`. A heartbeat that is not signed with the keys of a
+registered connector is dropped.
+
+### Connector tasks
+
+Each connector reads its tasks from a queue of its own,
+`au.connectors.tasks.<name>`, bound to the tasks exchange by its name.
+The connector declares it at start, and the backplane declares it when
+it sends a task, so a task sent before the connector's first start
+waits for it. A task that nobody took before it expired is dropped by
+the broker.
+
+### Connector results
+
+The results exchange is consumed by the queue
+`au.connectors.backplane.results` (secret key `connector_results_queue`),
+bound to `#`. An answer that is not signed with the registered key of
+the connector the task was sent to is dropped. A result that could not
+be stored goes back to the queue.
+
+A connector asking for a package (a `fetch`) comes on the results
+exchange too. It is answered at once or not at all: a fetch that could
+not be answered is not taken again, and the connector says the package
+did not come.
+
+### Connector packages
+
+The backplane sends the parts of a package to the packages exchange
+under `<connector>.<instance>` — to the instance that asked and no
+other. That instance declares a queue of its own,
+`au.connectors.packages.<connector>.<instance>`, before it asks, and the
+queue goes when it is done. The parts are not kept by the broker.
+
+The two `au.connectors.backplane.*` queues belong to the backplane.
+Another reader of the same exchanges on the same broker needs queues of
+its own: two readers of one queue each get only part of the messages.
 
 ### Orchestrator matcher
 
-The orchestrator subscribes to the events exchange under
-`aurelion.orchestrator.matcher` (configurable via
-`AURELION_MQ__ORCHESTRATOR_MATCHER_QUEUE`), with default binding
-pattern `#`. This is the path through which event-triggered pipeline
-runs are scheduled.
-
-### EAS projection consumer
-
-The Effective Access Store consumer subscribes to the events exchange
-through its own queue; see
-[MQ EAS Projection Consumer](mq-eas-projection-consumer.md).
+The orchestrator (`cmd/backplane`) subscribes to the events exchange
+through a durable queue with a `#` binding. This is the path through
+which event-triggered pipeline runs are scheduled. The matcher's
+consumer-leader role is gated by a session-level `pg_advisory_lock`, so
+only one backplane replica drives matching at a time.
 
 ## Routing key conventions
 
-### `aurelion.events`
+### `au.events`
 
 Format: three-segment, lowercase snake_case, e.g.
-`inventory.access_fact.created`.
+`inventory.access_grant_record.created`. The routing key is the event's
+`event_type` field verbatim. Consumers bind to patterns over the three
+segments (`inventory.*.*`, `pipeline.run.*`).
 
-The kernel validates this format on emit. The routing key is the
-event's `event_type` field verbatim — no transformation, no prefix
-manipulation. Projection consumers bind to patterns over the three
-segments (`inventory.*.*`, `reconciliation.run.*`, `pipeline.run.*`).
+### `au.logs`
 
-### `aurelion.logs`
+Format: `<component>.<level>`. The component string is sanitised at emit
+time (spaces and slashes replaced with hyphens) and the level is the
+lowercase log level (`info`, `warning`, `error`, `debug`).
 
-Format: `<component>.<level>`. The component string is sanitized at
-emit time (spaces and slashes replaced with hyphens) and the level is
-the lowercase log level (`info`, `warning`, `error`, `debug`,
-`critical`).
+### `au.connectors.heartbeats`, `au.connectors.tasks`, `au.connectors.results`
 
-Example: an `engines.reconciliation` log at `INFO` publishes on
-`engines.reconciliation.info`.
-
-### `aurelion.connectors.registry`
-
-| Routing key | Producer | Meaning |
-|---|---|---|
-| `connector.registered` | Connector at startup | Connector advertises itself to the kernel. |
-| `connector.heartbeat` | Connector | Periodic liveness signal. |
+The routing key is the connector's name, the one it is registered under
+(e.g. `vcenter.msk-1`). The connector publishes a heartbeat at start
+and then periodically, and its answers to a task as it works on it.
 
 ## Topology declaration
 
-The kernel declares the exchanges and queues it owns at startup. A
-test-suite invariant (`test_rabbitmq_topology.py`) covers the
-declarations for the events and logs exchanges and the connector
-registry, so a topology change in the codebase is caught before it
-reaches a broker.
+The backplane declares the exchanges and queues it owns at startup
+(`core/rabbitmq`). The log and ingest binaries declare their own
+consumer queues on connect. A broker restart preserves them — all
+exchanges and queues are durable.
 
 ## Operational notes
 
-- **Durability** — all exchanges and queues are durable. A broker
-  restart preserves them.
-- **No dead-letter exchange yet.** Failed deliveries surface as
-  exceptions in the publisher; runtime restart policy handles them.
-- **Per-consumer queues are runtime concerns.** Adding a new
-  projection consumer creates a new queue, bound to the events
-  exchange with a pattern that fits the consumer.
+- **Durability** — all exchanges and queues are durable.
+- **No dead-letter exchange.** Failed log deliveries are nack'd without
+  requeue; wire a dead-letter exchange in RabbitMQ if you need durability
+  beyond the broker.
+- **Per-consumer queues are runtime concerns.** A new consumer creates a
+  new queue, bound to the relevant exchange with a pattern that fits it.

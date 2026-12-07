@@ -11,7 +11,7 @@ this tutorial you will have triggered the pipeline from the CLI, seen
 
 Three things must be in place:
 
-1. The kernel is running on `http://localhost:8000`. See the kernel
+1. The backplane is running and reachable. See the
    [quickstart](../index.md) if you have not started it yet.
 2. The `al` CLI is installed and on your `PATH`. See
    [CLI — Pipelines](../cli/pipelines.md) for installation details.
@@ -19,8 +19,8 @@ Three things must be in place:
 
 ## Step 1 — Write the YAML
 
-Create the file `aurelion-kernel/pipelines/orphan_check.yaml` with the
-following content:
+Create the file `<cartridges-root>/<id>/pipelines/orphan_check.yaml` with
+the following content:
 
 ```yaml
 pipeline:
@@ -63,18 +63,12 @@ Each step calls a registered engine action. `requires:` declares the DAG —
 `detect_terminated` only starts after `detect_orphans` finishes. For the full
 YAML grammar see [Pipeline YAML](../reference/pipeline-yaml.md).
 
-## Step 2 — Restart the kernel
+## Step 2 — Wait for the catalog to reload
 
-Pipelines are loaded once at process start. Stop the running kernel with
-`Ctrl+C`, then start it again with the same command you used from the kernel
-README:
-
-```bash
-uv run uvicorn src.runtimes.platform_api.main:app --reload --log-level debug --access-log
-```
-
-The `orphan_check` pipeline is now loaded into `app.state.pipelines`. For a
-deeper look at how the loader works see
+The cartridge watcher polls the cartridges root by mtime (default every
+5 s). The new `orphan_check.yaml` is picked up and the pipeline catalog
+rebuilds without a restart — both `backplane` and `worker` re-read the
+file from disk. For a deeper look at how the loader works see
 [Pipeline Orchestrator](../concepts/pipeline-orchestrator.md).
 
 ## Step 3 — Verify the pipeline is loaded
@@ -105,7 +99,7 @@ triggers=0
 source=pipelines/orphan_check.yaml
 ```
 
-Both commands confirm the kernel has the definition in memory.
+Both commands confirm the backplane has the definition in memory.
 
 ## Step 4 — Trigger your first run
 
@@ -122,7 +116,7 @@ version=1
 created=true
 ```
 
-The kernel accepted the run. An executor slot picks it up within a second and
+The backplane accepted the run. A worker slot picks it up within a second and
 advances it to `running`. For the `pending → running` transition see
 [Pipeline Orchestrator](../concepts/pipeline-orchestrator.md).
 
@@ -151,7 +145,7 @@ detect_terminated attempt=1  completed  started=2026-05-11T10:00:01Z  finished=2
 ```
 
 The run finished. Both steps returned empty `findings: []` because there is no
-application data in a fresh kernel — that is the expected outcome of this
+application data in a fresh backplane — that is the expected outcome of this
 tutorial, not an error.
 
 ## Step 6 — Read the events
@@ -178,7 +172,7 @@ Expected response shape:
 }
 ```
 
-Every status transition emits an event on `aurelion.events`. This is how
+Every status transition emits an event on `au.events`. This is how
 Engineering Studio and external observers track the pipeline lifecycle. For the
 full event catalogue see [Pipeline Events](../reference/pipeline-events.md).
 
@@ -186,5 +180,5 @@ full event catalogue see [Pipeline Events](../reference/pipeline-events.md).
 
 - [Pipeline YAML](../reference/pipeline-yaml.md) — full YAML grammar, triggers, templating, and the JSON Schema source.
 - [Pipeline Runs API](../reference/pipeline-runs-api.md) — the REST shape behind every `al` command you ran.
-- [Pipeline Orchestrator](../concepts/pipeline-orchestrator.md) — how the kernel loads, executes, and recovers pipeline runs.
+- [Pipeline Orchestrator](../concepts/pipeline-orchestrator.md) — how the backplane loads, executes, and recovers pipeline runs.
 - [Add an engine action](../guides/add-engine-action.md) — when you want to add a new step type to an engine slice.

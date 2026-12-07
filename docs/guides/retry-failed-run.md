@@ -74,7 +74,7 @@ A `201 Created` response:
   "run_id": "00000000-0000-0000-0000-000000000002",
   "retry_of_run_id": "00000000-0000-0000-0000-000000000001",
   "status": "pending",
-  "pipeline_name": "application_sync",
+  "pipeline_name": "inventory.normalize.account",
   "pipeline_version": "1.0.0",
   "created_at": "2026-05-01T10:05:00Z"
 }

@@ -6,12 +6,12 @@ downstream system, or a sibling pipeline signalling completion.
 
 ## What you need
 
-- The **event type** and **routing key** of the signal you want to wait for.
-  Both are defined by whatever system publishes the event.
+- The **event type** (routing key on `au.events`) of the signal you want
+  to wait for. It is defined by whatever system publishes the event.
 - A payload shape you can write a matcher expression for.
-- An `expires_at` strategy: either an `expires_in` relative duration (e.g.
-  `"PT4H"` for four hours) or an absolute ISO-8601 timestamp that exceeds the
-  upstream system's worst-case SLA.
+- A `timeout` that exceeds the upstream system's worst-case SLA. The format is
+  `\d+(s|m|h|d)` — e.g. `4h`, `30m`, `7d`. A timeout is required; infinite
+  waits are not supported.
 
 ## When to use `wait_for_event`
 
@@ -21,8 +21,8 @@ Good fits:
   publishing an event after acting in the UI.
 - **External callback** — a third-party system sends a webhook that the
   connector translates to a bus event.
-- **Sibling pipeline** — a downstream pipeline emits an event from its
-  `service.py` when it completes a sub-task.
+- **Sibling pipeline** — a downstream pipeline emits an event from its service
+  layer when it completes a sub-task.
 
 Not a fit:
 
@@ -38,27 +38,25 @@ Add a `wait_for_event` step to your pipeline YAML:
 steps:
   - name: await_approval
     type: wait_for_event
-    # The routing key on aurelion.events that carries this signal.
-    event_type: iga.access_request.approved
+    # The routing key on au.events that carries this signal.
+    event: iga.access_request.approved
     # Subset-containment matcher: the event payload must contain these fields.
     match:
-      request_id: "{{ run.args.request_id }}"
-    # Relative timeout from the moment the step is reached.
-    expires_in: "PT8H"
-    # On match, proceed to the next step by name.
-    next: provision_access
+      request_id: "${args.request_id}"
+    # Timeout from the moment the step is reached. Required.
+    timeout: 8h
+    on_timeout: fail
 
-  - name: provision_access
-    type: engine_call
-    engine: access_apply
-    action: apply_grant
+  - name: generate_access
+    engine: access_generate
+    action: run
     args:
-      request_id: "{{ run.args.request_id }}"
-    next: done
-
-  - name: done
-    type: terminal
+      request_id: "${args.request_id}"
+    # Run only after the wait step resolves.
+    requires: [await_approval]
 ```
+
+Steps run in dependency order: `generate_access` lists `await_approval` in its `requires`, so it stays pending until the wait step resolves. There is no `next` or `terminal` step — ordering is expressed through `requires`, and the run completes when every step reaches a terminal state.
 
 Full YAML grammar for `wait_for_event` — including all fields and valid
 `expires_at` vs `expires_in` forms — is in
@@ -117,21 +115,21 @@ Expected output:
 }
 ```
 
-`worker_id: null` confirms the run is not consuming an executor slot while it
+`worker_id: null` confirms the run is not consuming a worker slot while it
 waits.
 
 ## How to fire the matching event
 
-Any process on the bus can publish a matching event.  Production systems should
-emit from their `service.py` via `EventService.emit(...)`.
+Any process on the bus can publish a matching event.  Production systems emit
+it from their service layer through the events `Sink`.
 
 For ad-hoc testing in a local environment, you can push an event directly with
 `rabbitmqadmin`:
 
 ```bash
-# For testing only — production emits go through service.py
+# For testing only — production emits go through the service layer
 rabbitmqadmin publish \
-  exchange=aurelion.events \
+  exchange=au.events \
   routing_key=iga.access_request.approved \
   payload='{"request_id":"00000000-0000-0000-0000-000000000099","approved_by":"ops@example.invalid"}'
 ```

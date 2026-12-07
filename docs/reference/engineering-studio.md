@@ -7,12 +7,24 @@ reference, see [Engineering Studio — Configuration](engineering-studio-configu
 The extension contributes one activity-bar container (**Aurelion**) hosting
 several tree views, plus a status bar item and a set of commands.
 
+When a call to the backplane fails, views, toasts and panels show one short
+sentence: "Couldn't reach the backplane." when it is down, the backplane's
+`detail` for a rejected request (`4xx`), and a generic failure for a `5xx`.
+The full error is written to the **Aurelion · Extension** output channel.
+
 ## Applications view
 
-Lists applications returned by `GET /api/v0/applications`. Each application
-node expands to show its matching connector instances
+Lists applications returned by `GET /api/v0/applications`. Clicking an
+application opens its panel. Its **Connection** section is a form of the
+connection block its connector describes (`GET /api/v0/applications/{id}/target`):
+open fields are edited in place; a secret is never shown — its box is empty,
+left empty it keeps its value, **Clear** clears it. **Save connection**
+(enabled once something changed) writes the whole block
+(`PUT /api/v0/applications/{id}/target`); a field that is refused is marked
+under its box. Its **Connectors** section lists the
+connectors that carry every one of its tags
 (`GET /api/v0/applications/{id}/matching-connector-instances`), with their
-`instance_id`, tag set, and online status.
+`instance_id`, tag set, last heartbeat and online status.
 
 Item context menu:
 
@@ -20,11 +32,43 @@ Item context menu:
 - **Aurelion: Show logs for application…** — opens a log stream tab.
 - **Aurelion: Toggle log streaming for application** — starts or stops polling for a given application without opening a new tab.
 - **Aurelion: Refresh this application** — refreshes a single application row.
-- On a connector-instance node: **Copy Connector Instance Id** — writes the `instance_id` to the clipboard.
+- **Delete application…** — after a confirmation, deletes the application with its settings and secrets (`DELETE /api/v0/applications/{id}`) and closes its panel. Connectors stay registered.
 
 View title actions:
 
+- **Aurelion: Add application…** — asks for the name, the code (offered from the name, checked against the backplane's rule as you type) and the connector tags, then creates the application (`POST /api/v0/applications`).
 - **Aurelion: Refresh applications** — full reload of the tree.
+
+## Connectors view
+
+Two groups. **Registered** lists every registered connector returned by `GET /api/v0/connector-instances`.
+Each row shows the connector's name, its kind and tags; the plug icon is
+green while the connector is online. The tooltip adds the software version,
+the operations it offers and its last heartbeat (`never` before the first).
+
+Item actions:
+
+- **Edit tags…** (inline tag icon and context menu) — opens an input with the current tags, comma-separated. The entered list replaces the connector's tags (`PATCH /api/v0/connector-instances/{instance_id}`); an empty input leaves it with none. A rejected list shows the backplane's reason.
+- **Remove connector…** (context menu) — after a confirmation, deletes the registration (`DELETE /api/v0/connector-instances/{instance_id}`). The backplane refuses the connector's heartbeats from then on; it has to be registered again.
+
+**Agent packages** lists the packages kept (`GET /api/v0/connector-packages`): the file name, then the format, architecture, version and size its name says; *not an agent package* when it says none. **Remove package…** (context menu) removes one after a confirmation.
+
+View title actions:
+
+- **Aurelion: Add agent package…** — picks a file and uploads it. A file whose name says no machine is kept with a warning: no install offers it.
+- **Aurelion: Refresh connectors** — full reload of the tree.
+
+## Estate view
+
+Lists, under **Found, not a system yet**, the VMs, hosts and network devices the backplane knows of that no application is made of (`GET /api/v0/estate/discovered`). Each row shows the name, the kind and the first address; the tooltip adds every address, the site and when it was last seen.
+
+Item actions:
+
+- **Make system…** (inline plus icon and context menu) — asks for the name (the object's, to start with), the code and the connector tags, makes the application of the object (`POST /api/v0/applications` with `object_id`) and opens its panel. The object's addresses are already the hosts of its **Connection** form.
+
+View title actions:
+
+- **Aurelion: Refresh estate** — reloads the list.
 
 ## Inventory view
 
@@ -41,31 +85,9 @@ Creating, updating, and deleting inventory records is done through the REST
 API or the CLI — no webview forms or quick-pick mutations are exposed from
 the Inventory view.
 
-### Access State multi-tab category
+### Accounts category
 
-The Studio exposes the access surface as a single `accessState` node with three tabs framed by the declarative-planning lifecycle:
-
-| Tab | Source | What it shows |
-|---|---|---|
-| **List** | `GET /api/v0/access-facts` | Effective access facts — what subjects currently hold |
-| **Incoming** | `GET /api/v0/inventory-reconciles/delta-items?entity_type=access_fact&status!=unchanged` | Pending delta items from reconciliation runs — what the lake says should change |
-| **Outgoing** | `GET /api/v0/plans/items?execution_status=proposed,executing` | Plan items the executor is about to apply (or has just started applying) |
-
-Columns shared across tabs: **Application · Op · Subject · Target · Change · Time**. The columns are populated from server-side display fields (`application_code`, `subject_display`, `account_display`, `resource_display`, `change_summary`) — no client-side resolution needed.
-
-The node renders a diff-count badge driven by the cross-run `.../delta-items/count` and `/plans/items/count` endpoints — the badge fires when there is incoming or outgoing work pending for the visible scope.
-
-### Account State multi-tab category
-
-`accounts` became a multi-tab `accountState` node on the same Incoming / List / Outgoing model:
-
-| Tab | Source | What it shows |
-|---|---|---|
-| **List** | `GET /api/v0/accounts` | All active accounts (with H5 display fields) |
-| **Incoming** | `GET /api/v0/inventory-reconciles/delta-items?entity_type=account&status!=unchanged` | Pending account-level delta items |
-| **Outgoing** | `GET /api/v0/plans/items?kind=account_create,account_invite,account_activate,account_suspend,account_disable` | Plan items whose `kind` is in the account family |
-
-Same column layout as Access State.
+The Studio lists accounts under an `accounts` node. Rows render from server-side display fields (`application_code`, `subject_display`, `account_display`) — no client-side resolution needed.
 
 View actions:
 
@@ -421,8 +443,8 @@ pipeline YAML files. The schema is sourced in two tiers:
    actually execute.
 
 The schema is applied to any YAML file matching the glob
-`**/pipelines/*.yaml` or `**/pipelines/*.yml` — covers
-`aurelion-kernel/pipelines/`, monorepo sub-paths such as
+`**/pipelines/*.yaml` or `**/pipelines/*.yml` — covers a cartridge's
+`pipelines/` directory, monorepo sub-paths such as
 `myservice/pipelines/foo.yaml`, or any directory literally named
 `pipelines/` in the workspace.
 
@@ -508,12 +530,16 @@ underlying error is in the **Aurelion · Extension** output channel.
 | `aurelion.openLogs` | Aurelion: Show logs for application… |
 | `aurelion.toggleLogStreaming` | Aurelion: Toggle log streaming for application |
 | `aurelion.focusApplicationsView` | Aurelion: Reveal applications view |
+| `aurelion.createApplication` | Aurelion: Add application… |
+| `aurelion.refreshConnectors` | Aurelion: Refresh connectors |
+| `aurelion.refreshEstate` | Aurelion: Refresh estate |
+| `aurelion.addConnectorPackage` | Aurelion: Add agent package… |
 | `aurelion.refreshInventory` | Aurelion: Refresh inventory |
 | `aurelion.focusInventoryView` | Aurelion: Reveal inventory view |
 | `aurelion.refreshPipelines` | Aurelion: Refresh Pipelines |
 
 `aurelion.refreshApplication`, `aurelion.refreshInventoryCategory`,
-`aurelion.copyInstanceId`, `aurelion.focusApplication`,
+`aurelion.deleteApplication`, `aurelion.makeSystem`, `aurelion.installAgent`, `aurelion.removeConnectorPackage`, `aurelion.editConnectorTags`, `aurelion.removeConnector`, `aurelion.focusApplication`,
 `aurelion.cancelPipelineRun`, `aurelion.retryPipelineRun`, and
 `aurelion.triggerPipelineRun` are internal — bound to webview row
 actions or tree context menus and hidden from the command palette via
