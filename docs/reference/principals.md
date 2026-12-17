@@ -39,7 +39,7 @@ Status is derived from the body — body slices never write `Principal.status` d
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/v0/principals` | Paginated list |
+| `GET` | `/api/v0/principals` | Paginated list; with `employment_id`, the principal of that employment |
 | `GET` | `/api/v0/principals/{id}` | Get by ID |
 | `GET` | `/api/v0/principals/{id}/attributes` | List cross-body attributes |
 | `POST` | `/api/v0/principals/{id}/lock` | Set `is_locked: true` |

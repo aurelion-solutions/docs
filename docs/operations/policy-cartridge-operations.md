@@ -15,11 +15,19 @@ A cartridge is a directory of static files that lives outside the
 backplane repo, under the configured cartridges root:
 
 ```
-<cartridges-root>/<id>/
-    pipelines/*.yaml                  ← orchestrator definitions
+<cartridges-root>/shared/<shelf>/<name>/
+<cartridges-root>/clients/<customer>/<shelf>/<name>/
+    workflows/*.yaml                  ← processes
     policies/<bucket>/*.meta.json     ← policy manifests
     policies/<bucket>/*.<ext>         ← mechanism sibling files (.cedar, .rego, .prompt, .yaml)
 ```
+
+The shelves are `products`, `apps`, `checks` and `frameworks`; `platform` is
+a cartridge itself. The cartridge's id is its place joined by dots, such as
+`checks.identity` or `acme.checks.identity`. What is made for one customer
+goes under `clients/<customer>/`. A folder that stands anywhere else is an
+error: the backplane does not start with it, and keeps what it had read
+when one appears later.
 
 Each policy is a `.meta.json` manifest (`rule_id`, `version`, `name`,
 `mechanism`, `tags`) plus the mechanism-specific sibling file the handler
@@ -28,7 +36,7 @@ the `policy_assessment` engine and the PDP load them.
 
 ## When to use
 
-- Adding a policy under `<cartridges-root>/<id>/policies/<bucket>/`.
+- Adding a policy under `policies/<bucket>/` of a cartridge.
 - Editing a manifest's `tags`, `mechanism`, or the sibling rule file.
 - Removing or disabling a policy.
 
@@ -37,7 +45,7 @@ the `policy_assessment` engine and the PDP load them.
 - Write access to the deployment's cartridges root.
 - A way to roll back the file change (git revert, file backup, or
   configuration-management tooling).
-- Ability to drive a policy-assessment pipeline run (the `assess` action)
+- Ability to start the workflow `policy_assessment` (the `assess` action)
   for verification.
 
 ## Step 1 — Pre-flight (validate locally)
@@ -62,9 +70,12 @@ production unless pre-flight catches it.
 The cartridge `Watcher` polls the cartridges root by mtime (default 5 s).
 On a detected change the consuming process reloads:
 
-- The PDP and the worker's `assess` action rebuild their policy snapshot
-  and re-run `Prepare` over the new set.
-- The backplane and worker rebuild the pipeline catalogue from `*.yaml`.
+- The PDP rebuilds its policy snapshot and re-runs `Prepare` over the new
+  set.
+- The backplane reads the workflows again.
+
+The worker's `assess` action reads the policies once, when the worker
+starts. Restart the worker for a scan to use the change.
 
 | Change type | Action |
 |---|---|
@@ -72,8 +83,8 @@ On a detected change the consuming process reloads:
 | Edit a policy | Replace the files in place. |
 | Disable a policy | Remove the files from the cartridges root. |
 
-No process restart is required — the watcher picks up the change on its
-next poll.
+The PDP and the backplane pick up the change on their next poll, without a
+restart.
 
 ## Step 3 — Verify (after deploy)
 

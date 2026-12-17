@@ -1,8 +1,9 @@
 # Backplane API Runtime
 
-The main HTTP API server. Every `/api/v0/*` route, the schedule loop
-(`beat`), the MQ trigger matcher, and the cartridge → PG mirror sync
-loops live in this process (`cmd/backplane`).
+The main HTTP API server. Every `/api/v0/*` route,
+[workflows](../concepts/workflow-engine.md) (their schedules, events and
+runs), and the cartridge → PG mirror sync loops live in this process
+(`cmd/backplane`).
 
 ## Start
 
@@ -52,11 +53,11 @@ secretmanagers.Manager
   → rabbitmq.Conn (+ exchange declarations)
   → events.Sink
   → storage.Factory
-  → cartridges.Provider (+ Watcher)
-  → orchestrator.Catalog (loaded from the provider)
+  → cartridges.Provider
   → inventory + engine services
+  → workflows: catalog (+ Watcher), beat, event listener
+  → sync loops
   → webserver (echo) + route registration
-  → beat loop + matcher consumer + sync loops
   → Serve
 ```
 
@@ -85,9 +86,13 @@ Returns 200 when the process accepts HTTP connections.
 ## Multi-replica
 
 The API is stateless — all state lives in PostgreSQL and RabbitMQ.
-Multiple replicas behind a load balancer are safe. The single-leader
-loops (`beat`, the `policies` and `pipelines` sync loops, and the matcher
-consumer-leader role) are gated by `pg_try_advisory_lock`, so only one
-replica per loop ticks at any moment. Failover is implicit: whichever
-replica wins the lock on the next tick continues. The Postgres connection
-pool size is the primary scaling constraint.
+Multiple replicas behind a load balancer are safe.
+
+- Workflows have no leader. Every replica looks at the schedules, and one of
+  them starts each run. The replicas share the events of one queue.
+- The `policies` and OAuth clients sync loops are gated by
+  `pg_try_advisory_lock`, so one replica per loop ticks at any moment.
+  Failover is implicit: whichever replica wins the lock on the next tick
+  continues.
+
+The Postgres connection pool size is the primary scaling constraint.

@@ -12,6 +12,8 @@ What connectors found of the infrastructure: objects and the relations between t
 | `name` | string | As the source names it |
 | `site` | string \| null | Where it is — see [Sites](#sites) |
 | `attrs` | object | What its sources said of it, by the kind's own field names. Two sources that report one object add up; a key both give takes the newer value |
+| `labels` | object | What people and products put on it — see [Labels](#labels) |
+| `expected` | object \| null | `{by, since}`: the product that expects it and since when, for an object no report has brought yet — see [Expected](#expected). `null` for everything connectors found |
 | `gone` | boolean | Sources saw it and none does any more. A gone object is kept with everything it had |
 | `seen_at` | time | The last report that carried it |
 
@@ -44,11 +46,11 @@ A machine's or a container's `packages`, when its report lists them, are kept ap
 
 ## How a report lands
 
-The pipeline `inventory.normalize.estate` runs every 30 seconds: it reads the connector tasks that ended since the reading before and lands each `collect` and each `sweep` once.
+The workflow `inventory.normalize.estate` runs every 30 seconds: it reads the connector tasks that ended since the reading before and lands each `collect` and each `sweep` once.
 
 A sweep reports the devices it found on a range. Each lands as a `netdevice` under the id it answered with — for SNMPv3, `snmpv3:<engine id>` — so a device found again, from any address, is the same object. Its `attrs` hold the `addresses` it answered on, its `maker` and `protocol`. A sweep's report is never `complete`: finding nothing forgets nothing.
 
-A network device a `collect` brings for the first time is the device the same connector's sweep found and nothing has walked yet, when one of its interfaces holds an address that device answered at. The found device's id becomes another name of the walked one: its sightings and the site a person gave it pass to it, and the found device is `gone`. A device found again by a later sweep lands on the walked one. A device holding the addresses of several found ones is matched to none. Behind one connector, two segments that reuse the same addresses — VRFs, NAT — are still taken for one device.
+A network device a `collect` brings for the first time is the device the same connector's sweep found and nothing has walked yet, when one of its interfaces holds an address that device answered at. The found device's id becomes another name of the walked one: its sightings, its labels and the site a person gave it pass to it, and the found device is `gone`. A device found again by a later sweep lands on the walked one. A device holding the addresses of several found ones is matched to none. Behind one connector, two segments that reuse the same addresses — VRFs, NAT — are still taken for one device.
 
 - A known id takes the new facts on top of what it had; a new one is added, at no site.
 - A report marked `complete` is all its source has. A relation the source brought before the task went out and not now is forgotten; an object is no longer seen by it. An object no source sees is `gone`.
@@ -64,6 +66,22 @@ A site is the place hardware stands at. No report says it: a person gives a site
 
 So what an object stands on has the last word: a VM given one site and seen later on a host at another is at the host's.
 
+## Labels
+
+A label is a key and a value people and products put on an object: `team` → `billing`. No connector brings one — what a source calls a label is one of the object's `attrs` — and no report takes one off. Every product reads the same labels, so one set from Atlas is seen by all.
+
+A key is up to 63 letters, digits, `_`, `.` and `-`, beginning with a letter or a digit. A value is text of up to 256 characters.
+
+## Expected
+
+A product may know of something before any connector finds it: a VM of a plan that is still to be made. It says so, and the object waits in the estate, marked `expected`. People and products can label it and give it a site as they do any other.
+
+- Its id begins with `expected:`, and the product makes it. It may list other `names` the object could be reported under.
+- Once a report brings an object of the same kind that goes by its name or one of `names` — by its own name or the `hostname` its guest gives, case and spaces aside — the expected one is taken out. Its labels pass to the one reported, under those it has, and so does the site, when that one was given none.
+- It is not found: `discovered` does not list it, and no application can be made of it.
+
+A product that only wants what is really there passes by objects whose `expected` is not `null`.
+
 ## API
 
 | Method | Path | Notes |
@@ -73,6 +91,8 @@ So what an object stands on has the last word: a VM given one site and seen late
 | `GET` | `/api/v0/estate/sightings` | Who sees what, and when each last brought it — see below |
 | `GET` | `/api/v0/estate/landings?task=<id>&task=<id>` | What became of these tasks' reports, 1 to 200 tasks — see below |
 | `PUT` | `/api/v0/estate/sites` | Body `{ids, site, by}`. Gives the site to those of the objects one can be given to; `site: null` takes it back. Answers `{given}` — how many took it |
+| `PUT` | `/api/v0/estate/expected` | Body `{objects}`, each `{id, kind, name, names, attrs, since}`: all the calling product expects, in place of what it expected before; an empty list for nothing. One that is there already is passed by; one that waited already keeps its `since`, its labels and its site; one not listed any more is taken out. What other products expect is not touched. `204`; `400` for an object that does not say what it is, `409` for an id another product expects an object under |
+| `PATCH` | `/api/v0/estate/labels` | Body `{ids, set, remove}`. Sets the labels of `set` (`{key: value}`) on the objects and takes off those whose keys `remove` lists; a key in both is set. Answers `{changed}` — the ids of the objects that stand otherwise since; one that already stood so, or that the estate does not hold, is left out. `400` when there is nothing to change, or a key or a value is not one a label may have |
 | `POST` | `/api/v0/estate/sites/rename` | Body `{from, to}`. A site under a new name wherever the old one stands. `204` |
 
 ### Found, not a system yet
@@ -103,9 +123,9 @@ In Engineering Studio the **Estate** view lists them under **Found, not a system
 | `after` | The `next` of the page before: goes on with a read |
 | `limit` | 1 to 200; 50 when not given |
 
-The answer is `{changes, next}`. Each of `changes` is `{id, changed_at, object}`: when the object last changed, in seconds, and the object with its `relations` (those from it: `{to, kind, attrs, source}`, `source` being who brought it last), `given` (the site a person gave it, `{site, by, at}`, or `null`), `seen_by` (when each source saw it, the earliest first: `{source, since, until, seen_at}`, `until` being `null` while it still does) and its `packages` (`{name, version, arch, source?}`). `next` is `null` on the last page.
+The answer is `{changes, next}`. Each of `changes` is `{id, changed_at, object}`: when the object last changed, in seconds, and the object with its `relations` (those from it: `{to, kind, attrs, source}`, `source` being who brought it last), `given` (the site a person gave it, `{site, by, at}`, or `null`), `seen_by` (when each source saw it, the earliest first: `{source, since, until, seen_at}`, `until` being `null` while it still does) and its `packages` (`{name, version, arch, source?}`). `object` is `null` for an object that was taken out, which happens only to one that was `expected`: a reader drops it. `next` is `null` on the last page.
 
-An object counts as changed when what the feed tells of it does: the object itself, a relation from it, a package it has, its site, whether it is gone. A scan that finds everything as it was changes nothing.
+An object counts as changed when what the feed tells of it does: the object itself, a relation from it, a package it has, its site, its labels, whether it is gone. A scan that finds everything as it was changes nothing.
 
 A reader keeps the greatest `changed_at` it was told and begins its next read from it. What is told twice is the same object: keep it by its `id`.
 

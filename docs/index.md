@@ -16,6 +16,7 @@ This documentation covers all three.
 | Onboard an employee | [Onboard an employee](guides/onboard-employee.md) |
 | Evaluate a policy decision | [Evaluate a policy decision](guides/evaluate-policy.md) |
 | Add a policy cartridge | [Add a policy cartridge](guides/add-policy-cartridge.md) |
+| Write a workflow | [Write your first workflow](tutorials/write-your-first-workflow.md) |
 | Look up a REST entity | the [Reference](reference/persons.md) section |
 | Run a deployment | [Operations overview](operations/overview.md) |
 
@@ -23,7 +24,7 @@ This documentation covers all three.
 
 The site follows the [Diátaxis](https://diataxis.fr/) structure:
 
-- **[Concepts](concepts/layers.md)** — explanations of the architecture, the identity model, the access pipeline, the policy engine, the policy cartridge system, the LLM platform, and the events bus. Read these to build a mental model.
+- **[Concepts](concepts/layers.md)** — explanations of the architecture, the identity model, how access is normalized, workflows, the policy engine, the policy cartridge system, the LLM platform, and the events bus. Read these to build a mental model.
 - **[Guides](guides/connect-application.md)** — step-by-step procedures for common tasks. Read these when you have a specific goal.
 - **[Reference](reference/persons.md)** — exhaustive entity, API, and CLI documentation. Read these to look up a field, an endpoint, or a flag.
 - **[Operations](operations/overview.md)** — runbooks and runtime documentation for deploying, monitoring, and recovering Aurelion in production.

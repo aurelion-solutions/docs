@@ -170,4 +170,4 @@ None. Internal org units are managed through bulk ingest (connectors and importe
 ## See also
 
 - [Identity Model](../concepts/identity-model.md) — where internal vs external org units sits in the platform model
-- [Reconciliation](../concepts/reconciliation.md#lake-first-for-master-data) — the lake-first pipeline that feeds internal org units
+- [Reconciliation](../concepts/reconciliation.md) — the lake-first path that feeds internal org units

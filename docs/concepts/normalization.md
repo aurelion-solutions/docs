@@ -46,7 +46,7 @@ Each `inventory_normalize` action:
 
 1. Reads the batch's lake file via `platform/storage`.
 2. Translates and resolves each record as above.
-3. Writes within the pipeline step's transaction — a record reconciles fully or not at all.
+3. Writes within the workflow step's transaction — a record reconciles fully or not at all.
 4. Emits per-entity events through its service layer (for example `inventory.account.*`), never directly from the action body.
 
 ## Events emitted

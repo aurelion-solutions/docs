@@ -1,16 +1,17 @@
 # Aurelion Documentation
 
-Documentation for the Aurelion platform.
+Documentation of the Aurelion platform, built with
+[MkDocs](https://www.mkdocs.org/) and
+[Material for MkDocs](https://squidfunk.github.io/mkdocs-material/).
 
-Built with:
-
-MkDocs  
-Material Theme
-
-Run locally:
-
+```sh
+uv sync
 uv run mkdocs serve
+```
 
-Open:
+opens at <http://127.0.0.1:8000>. Before a commit, `uv run mkdocs build
+--strict` checks the links and the navigation.
 
-http://127.0.0.1:8000
+## License
+
+Apache License 2.0 — see `LICENSE`.

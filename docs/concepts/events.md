@@ -11,7 +11,7 @@ au.logs    ──→  operational telemetry — SIEM, diagnostics
 
 This is not just different topics — it is different semantics.
 
-**`au.events`** carries immutable domain facts: things that happened in the business, such as `inventory.ingest.batch_received`, `inventory.initiative.created`, `inventory.initiative.tombstoned`, `pipeline.run.completed`. Consumers read this bus and react — a normalize action fires when a batch lands, a scheduler reacts to an initiative change.
+**`au.events`** carries immutable domain facts: things that happened in the business, such as `inventory.ingest.batch_received`, `inventory.initiative.created`, `inventory.initiative.tombstoned`, `access.plan.approved`, `workflow.run.completed`. Consumers read this bus and react — a normalize action fires when a batch lands, a scheduler reacts to an initiative change.
 
 **`au.logs`** carries operational telemetry: diagnostics, tracing, the SIEM feed. It is not a source of truth for business state.
 
@@ -61,7 +61,7 @@ All events on `au.events` travel in a standard envelope built by `NewEnvelope`:
 
 ## Correlation ID
 
-Every event and every log record carries a `correlation_id`. It is the thread that ties together everything that happens because of a single trigger — one HTTP request, one pipeline run, one consumer message.
+Every event and every log record carries a `correlation_id`. It is the thread that ties together everything that happens because of a single trigger — one HTTP request, one workflow run, one consumer message.
 
 The backplane populates `correlation_id` from per-request context. HTTP middleware reads the `X-Correlation-Id` request header (or generates a UUID when the caller did not send one) and threads it through the request context. Anything emitted while handling the request — domain events and log records alike — inherits that ID without each service threading it by hand. `POST /api/v0/ingest` additionally accepts a `correlation_id` in the request body.
 
@@ -75,26 +75,16 @@ No silent writes: every persisted state change has a corresponding emitted event
 
 ## Publish-after-commit
 
-State-change events are published after the database transaction that produced them commits, so a broker outage cannot leave subscribers ahead of the database. A broker outage surfaces as a `Publish` error to the caller. There is no outbox table: delivery is direct publish with at-least-once semantics, and consumers dedup on `event_id`.
+State-change events are published after the database transaction that produced them commits, so a broker outage cannot leave subscribers ahead of the database. A broker outage surfaces as a `Publish` error to the caller. Only the ends of workflow runs wait for the broker; everything else is a direct publish with at-least-once semantics, and consumers dedup on `event_id`.
 
-## Pipeline orchestrator events
+## Workflow events
 
-Pipeline state transitions emit events under the `pipeline.run.*` and `pipeline.step.*` families, all from the orchestrator service — the sole writer to orchestrator tables.
+The end of a [workflow](workflow-engine.md) run is told as `workflow.run.completed`, `workflow.run.failed` or `workflow.run.cancelled`. These events are written to the database in the transaction that ends the run and sent after it, so they wait out a broker outage. See [Workflow Events](../reference/workflow-events.md).
 
-| Routing key | When emitted | Notable payload fields |
-|---|---|---|
-| `pipeline.run.started` | Run claimed by a worker | `pipeline_name`, `worker_id` |
-| `pipeline.run.heartbeat_lost` | Stale run released by the reclaim sweep | `previous_worker_id`, `stale_for_seconds` |
-| `pipeline.step.aborted` | Active step marked `aborted` during reclaim or drain | `step_run_id`, `step_name`, `attempt`, `reason` |
-
-`pipeline.run.heartbeat_lost` fires when a worker's heartbeat goes silent long enough for another worker's reclaim sweep to pick up the run; `pipeline.step.aborted` fires in the same transaction when a running step is aborted. Neither event carries PII — `worker_id` is a `<hostname>-<pid>-<slot>` string. The full catalogue is in [Pipeline Events](../reference/pipeline-events.md).
-
-## As a trigger source
-
-A pipeline can bind to a routing key on `au.events` via a `trigger_mq` block. When a matching event arrives, the matcher fires the pipeline with args extracted from the event payload. This is how a landed ingest batch (`inventory.ingest.batch_received`) drives the matching normalize action. For predicate and `args_from_payload` semantics, see [Pipeline YAML — Matcher semantics](../reference/pipeline-yaml.md#matcher-semantics) and [Event Flow](event-flow.md).
+A workflow may start by any event on `au.events`, or wait for one. This is how a landed ingest batch (`inventory.ingest.batch_received`) leads to the matching normalize action. See [Event Flow](event-flow.md).
 
 ## See also
 
-- [Event Flow](event-flow.md) — the orchestrator's emitter and consumer roles.
-- [Pipeline Events](../reference/pipeline-events.md) — the full pipeline event catalogue.
+- [Event Flow](event-flow.md) — how workflows use events.
+- [Workflow Events](../reference/workflow-events.md) — the payload of a run's end.
 - [Events (CLI)](../cli/events.md) — tailing recent envelopes from the shell.

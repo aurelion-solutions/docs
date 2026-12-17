@@ -1,22 +1,44 @@
 # Policy Cartridges
 
-A **policy cartridge** is a directory of static files that lives outside the backplane repository and supplies the platform with policies (and pipeline definitions, and per-application configuration). Cartridges turn governance rules into versionable, reviewable artifacts that operators edit in git without touching engine code.
+A **policy cartridge** is a directory of static files that lives outside the backplane repository and supplies the platform with policies (and [workflows](workflow-engine.md), and per-application configuration). Cartridges turn governance rules into versionable, reviewable artifacts that operators edit in git without touching engine code.
 
 This page explains the conceptual model. For the file layout, manifest schema, and mechanism contract, see [Policy Cartridges (reference)](../reference/policy-cartridges.md).
 
 ## What a cartridge contains
 
+Any of these:
+
 ```
-<cartridges-root>/<id>/
-    pipelines/*.yaml                  ← orchestrator definitions
-    policies/<bucket>/*.meta.json     ← policy manifests
-    policies/<bucket>/*.<ext>         ← mechanism sibling files (.cedar, .rego, .prompt, .yaml)
-    apps/<app_id>/manifest.yaml       ← per-application identity, state machine,
-    apps/<app_id>/account.yaml          descriptor recipe
-    apps/<app_id>/descriptor.yaml
+client.yaml, <name>.client.yaml   ← OAuth clients: who may sign in, and to what
+workflows/*.yaml                  ← processes
+policies/<bucket>/*.meta.json     ← policy manifests
+policies/<bucket>/*.<ext>         ← mechanism sibling files (.cedar, .rego, .prompt, .yaml)
+manifest.yaml, account.yaml,      ← how an application's accounts are made
+descriptor.yaml
+projection.json                   ← a standard's controls and the findings that break them
+config.yaml                       ← settings of the platform
 ```
 
-A cartridge is loaded by `core/cartridges`, a source-agnostic provider. The filesystem backend treats each top-level subdirectory as a cartridge `id`, walks `policies/` recursively, scans `pipelines/` flat, and parses each `apps/<app_id>/` triple. The provider knows nothing about policy semantics or pipeline grammar — it only enumerates ids, materialises files on disk, and reports when something changes. Higher layers consume the contents.
+## Where a cartridge stands
+
+The place of the folder says what the cartridge is, and whose:
+
+```
+<cartridges-root>/
+    shared/                 goes to every customer
+        platform/             what the backplane itself lives by
+        products/<product>/   what one product needs: sign-in, roles, workflows
+        apps/<application>/   one application: how its accounts are made
+        checks/<subject>/     policies that look for something wrong
+        frameworks/<name>/    what checks find, put against a standard's controls
+    clients/<customer>/     made for one customer: the same shelves
+```
+
+A cartridge's `id` is its place joined by dots: `platform`, `checks.identity`, `products.lens`. One made for a customer has the customer in front: `acme.checks.identity`.
+
+A customer's cartridges add to the shared ones. A customer's cartridge of an application stands in for the shared cartridge of the same application. A folder that stands off the shelves is an error, and the backplane says which.
+
+A cartridge is loaded by `core/cartridges`, a source-agnostic provider. The filesystem backend finds the cartridges on their shelves, walks `policies/` recursively and scans `workflows/` flat. The provider knows nothing about policy semantics or the grammar of a workflow — it only enumerates ids, materialises files on disk, and reports when something changes. Higher layers consume the contents.
 
 A future `git` / `oci` / `zip` backend drops in behind the same provider interface: it would fetch and extract into a cached directory, so every consumer still opens files on disk uniformly.
 
@@ -67,11 +89,11 @@ A policy with no tags applies everywhere. Facets carry no built-in semantics —
 
 ## Live reload
 
-A `Watcher` polls the cartridges root by mtime (default 5 s). On a detected change the consuming process reloads: the policy engine rebuilds its snapshot and re-runs `Prepare`; the backplane and worker rebuild the pipeline catalogue from `*.yaml`. No process restart is required. Catalogue churn does not emit MQ events — per-process mtime polling is the design baseline.
+A `Watcher` polls the cartridges root by mtime (default 5 s). On a detected change the PDP rebuilds its snapshot and re-runs `Prepare`, and the backplane reads the workflows again; neither needs a restart. The worker reads the policies once, when it starts. Catalogue churn does not emit MQ events — per-process mtime polling is the design baseline.
 
 ## What policy cartridges are not for
 
-- **Stateful orchestration.** A policy returns a result; it does not write findings, emit events, or commit transactions. Persisting findings is the `policy_assessment` assess action's job; scan orchestration is the worker's.
+- **Stateful orchestration.** A policy returns a result; it does not write findings, emit events, or commit transactions. Persisting findings is the `policy_assessment` assess action's job; when a scan runs is a workflow's.
 - **Catalog management.** The cartridge provider keeps no in-memory list of every loaded rule — consumers own that.
 - **A write path.** Edits land via filesystem changes; the REST surface over cartridges is read-only.
 - **Configuration.** A policy is a *rule*, not a feature flag. Feature flags live in the product layer.

@@ -25,7 +25,7 @@ nav:
   - Home: index.md
 
   - Tutorials:
-      - Write your first pipeline: tutorials/write-your-first-pipeline.md
+      - Write your first workflow: tutorials/write-your-first-workflow.md
 
   - Concepts:
       - Platform Layers: concepts/layers.md
@@ -40,9 +40,8 @@ nav:
       - Access Analysis: concepts/access-analysis.md
       - LLM Platform: concepts/llm-platform.md
       - Finding Explanation: concepts/finding-explanation.md
-      - Pipeline Orchestrator: concepts/pipeline-orchestrator.md
-      - Idempotency and Reclaim: concepts/idempotency-and-reclaim.md
-      - Heartbeat Architecture: concepts/heartbeat-architecture.md
+      - Workflows: concepts/workflow-engine.md
+      - Workers and Steps: concepts/workflow-workers.md
       - Event Flow: concepts/event-flow.md
       - Events and Logs: concepts/events.md
 
@@ -52,11 +51,11 @@ nav:
       - Onboard an employee: guides/onboard-employee.md
       - Evaluate a policy decision: guides/evaluate-policy.md
       - Add a policy cartridge: guides/add-policy-cartridge.md
-      - Cancel a pipeline run: guides/cancel-pipeline-run.md
-      - Retry a failed pipeline run: guides/retry-failed-run.md
-      - Add an engine action: guides/add-engine-action.md
+      - Cancel a workflow run: guides/cancel-workflow-run.md
+      - Start a workflow run again: guides/rerun-workflow.md
+      - Add a workflow action: guides/add-workflow-action.md
       - Wait for an external event: guides/wait-for-external-event.md
-      - Troubleshoot stuck pipeline runs: guides/troubleshoot-stuck-runs.md
+      - Troubleshoot workflow runs: guides/troubleshoot-workflow-runs.md
       - Engineering Studio:
           - Overview: user/engineering-studio/overview.md
 
@@ -77,6 +76,7 @@ nav:
           - Consent Inventory: reference/consent-inventory.md
       - Governance:
           - Initiative: reference/initiatives.md
+          - Access Plan: reference/access-plans.md
           - Ownership Assignment: reference/ownership-assignments.md
           - Threat Fact: reference/threat-facts.md
       - Detection:
@@ -91,16 +91,16 @@ nav:
           - Application: reference/applications.md
           - Connector Instance: reference/connectors.md
           - Estate: reference/estate.md
-          - Pipeline Orchestrator:
-              - YAML grammar: reference/pipeline-yaml.md
-              - Runs API: reference/pipeline-runs-api.md
-              - Action registry: reference/engine-action-registry.md
-              - Events: reference/pipeline-events.md
+          - Workflows:
+              - File: reference/workflow-yaml.md
+              - Actions: reference/workflow-actions.md
+              - API: reference/workflow-api.md
+              - Events: reference/workflow-events.md
           - Secrets: reference/secrets.md
           - Data Lake: reference/data-lake.md
       - CLI:
           - Events: cli/events.md
-          - Pipelines: cli/pipelines.md
+          - Workflows: cli/workflows.md
           - Policy: cli/policy.md
 
   - Operations:

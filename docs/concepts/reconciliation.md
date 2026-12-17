@@ -13,16 +13,16 @@ connector / POST /ingest
 inventory_ingest  ──(writes only changed records)──►  data lake
         │
         ▼  inventory.ingest.batch_received
-pipeline matcher
+backplane
         │
-        ▼  one-step pipeline per dataset_type
+        ▼  one-step workflow per dataset_type
 inventory_normalize action
         │
         ▼
 Postgres inventory  (persons, employments, accounts, capability_grants)
 ```
 
-`inventory_ingest` is the single lake writer. It hashes each record, anti-joins against the lake's current state, and writes only the new and changed rows — then emits `inventory.ingest.batch_received`. A pipeline bound to that event by `dataset_type` fires a one-step pipeline whose single step is the matching normalize action.
+`inventory_ingest` is the single lake writer. It hashes each record, anti-joins against the lake's current state, and writes only the new and changed rows — then emits `inventory.ingest.batch_received`. That event starts a one-step [workflow](workflow-engine.md) for its `dataset_type`, whose single step is the matching normalize action.
 
 ## One action per dataset type
 
@@ -74,4 +74,4 @@ The normalize actions live under `inventory_normalize` in the Engines layer; the
 
 - [Normalization](normalization.md) — translating a single raw payload into the canonical action vocabulary.
 - [Capability Grant](../reference/capability-grants.md) — the projected effective-access record.
-- [Event Flow](event-flow.md) — how the `inventory.ingest.batch_received` trigger fires a pipeline.
+- [Event Flow](event-flow.md) — how the `inventory.ingest.batch_received` event starts a workflow.

@@ -19,11 +19,13 @@ For deploying an existing cartridge into a running system, see the
 ## 1. Create the manifest and sibling file
 
 A policy is a `.meta.json` manifest plus the mechanism-specific sibling
-file the handler parses, both under a cartridge bucket:
+file the handler parses, both under a cartridge bucket. A policy that looks
+for something wrong goes to the `checks` shelf; one for a single customer
+goes under that customer:
 
 ```
-<cartridges-root>/<id>/policies/<bucket>/<name>.meta.json
-<cartridges-root>/<id>/policies/<bucket>/<name>.<ext>
+<cartridges-root>/shared/checks/<subject>/policies/<bucket>/<name>.<ext>
+<cartridges-root>/clients/<customer>/checks/<subject>/policies/<bucket>/<name>.<ext>
 ```
 
 The manifest declares the `mechanism` and the `tags` that decide when the

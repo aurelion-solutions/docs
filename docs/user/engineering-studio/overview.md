@@ -9,8 +9,8 @@ the CLI, and their editor.
 
 - Browses **applications** registered in the platform and the **connector instances** that carry every tag of each application.
 - Browses **inventory** (currently: customers) through a lazy-loaded tree.
-- Browses **pipeline runs** by status and drills into per-run and per-step detail panels.
-- Validates **pipeline YAML** offline against a bundled JSON Schema — autocomplete and structural checks work without a kernel connection.
+- Browses **workflows**, their **runs** by status and the **workers**; starts, cancels and repeats runs, and approves or refuses steps that wait.
+- Completes and checks **workflow YAML** against the schema of the backplane, or a bundled copy of it when the backplane is out of reach.
 - Streams **application logs** from `/api/v0/log-buffer` directly into an editor tab.
 - Exposes a status bar widget summarizing how many connector instances are online.
 
@@ -54,7 +54,7 @@ from a packaged `.vsix`:
 ## Requirements
 
 - VS Code `1.90.0` or newer.
-- A reachable Aurelion kernel. Default expectation is `http://localhost:8000` — override via `aurelion.engineeringStudio.apiBaseUrl`.
+- A reachable Aurelion kernel. Default expectation is `http://localhost:8000` — name another one in `aurelion.engineeringStudio.backplane`.
 
 ## Where to go next
 

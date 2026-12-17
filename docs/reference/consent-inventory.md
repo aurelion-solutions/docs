@@ -98,7 +98,7 @@ read-only.
 
 ## Posture
 
-The `ispm-consent-grants` cartridge evaluates presented applications and
+The `checks.consents` cartridge evaluates presented applications and
 the grants attached to them, and emits findings that target the
 application or the grant directly. It covers display-name collision,
 unverified reputable publisher, sensitive scope granted to an unresolved

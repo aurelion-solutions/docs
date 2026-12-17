@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `reference/access-plans.md`: plans of access, their approval and events. `concepts/access-model.md` and `reference/initiatives.md` say how access by rules is worked out and carried out.
+- **Workflows.**
+  - `concepts/workflow-engine.md`, `concepts/workflow-workers.md`: who does what, how a run goes, how steps are handed out, what repeatable means.
+  - `reference/workflow-yaml.md`, `reference/workflow-api.md` (with the work of a product's worker), `reference/workflow-actions.md`, `reference/workflow-events.md`.
+  - `tutorials/write-your-first-workflow.md`; guides to cancel a run, start it again, wait for an event, add an action and troubleshoot; `cli/workflows.md`.
+  - `operations/overview.md` — the worker's variables and the settings it needs.
 - **Notifications engine and platform channels documented across all four Diátaxis quadrants.**
   - `concepts/notifications.md` — engine/platform split, template model, four delivery channels (email / sms / webhook / inapp), provider resolution.
   - `reference/notifications.md` — `notifications.send_*` engine actions + per-channel `Provider` Protocol + `Message` / `SendResult` dataclasses + template catalogue.
@@ -23,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `concepts/policy-cartridges.md`, `reference/policy-cartridges.md`, `operations/policy-cartridge-operations.md`, `guides/add-policy-cartridge.md`: where a cartridge stands, what its id is, whose it is, and the routes as they are.
+- `reference/policy-cartridges.md` — `finding` and its `priority_factors`; `reference/evidence-projection.md` — violations are the findings the run saw.
+- Pages that spoke of pipelines speak of workflows: concepts, operations, Engineering Studio and the references of connectors, the estate and policy cartridges. `concepts/event-flow.md` and `guides/wait-for-external-event.md` are written anew.
+- `reference/engineering-studio-configuration.md` describes the setting `aurelion.engineeringStudio.backplane` in place of `apiBaseUrl`, which the extension does not have.
+- `operations/message-queue.md` — the queue `au.workflows`; the broker settings are the `rabbitmq` block.
+- `operations/policy-cartridge-operations.md`, `concepts/policy-cartridges.md` — the worker reads policies once, at start.
 - **Connectors and applications: where a task goes.**
   - `reference/connectors.md` — tags are given by the admin at registration and changed with `PATCH /api/v0/connector-instances/{instance_id}`; new section "Where a task goes": a task names an `application`, `tags` or a `connector`, the connector is chosen by tags, operation and being online, `409` says why none fits; `?target_name=`; "Walks on a schedule" sends to applications (`applications` or `tags`). The "Targets" section and `/api/v0/connector-targets` are gone.
   - `reference/applications.md` — `config` and write-only `secrets` are what a connector is sent; `has_secrets`; an application with no tags is sent to no connector; the matching endpoint; `400` for validation failures.
@@ -41,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The pipeline pages: their subjects are in the workflow pages. `concepts/idempotency-and-reclaim.md` and `concepts/heartbeat-architecture.md` are one page, `concepts/workflow-workers.md`.
 - **Product-layer documentation pages.** `docs/user/journey/overview.md` and `docs/guides/journey/contractor-companies.md` deleted along with their empty parent directories. The `Aurelion Journey` block is removed from `mkdocs.yml` nav. Platform docs describe the platform; product-layer UX belongs in the product repo.
 
 ## [0.8.0] - 2026-05-13

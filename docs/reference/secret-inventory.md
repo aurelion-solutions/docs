@@ -85,7 +85,7 @@ read-only.
 
 ## Posture
 
-The `ispm-credential-posture` cartridge evaluates secrets and emits
+The `checks.credentials` cartridge evaluates secrets and emits
 findings that target the secret directly. It covers long-lived secrets,
 expiry, missing owner linkage, owner terminated, weak / self-signed /
 over-long certificates, and stale or unverifiable use. See

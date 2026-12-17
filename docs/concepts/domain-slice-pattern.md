@@ -30,7 +30,7 @@ Layers:
 | `engines/` | Capability engines (`inventory_ingest`, `inventory_normalize`, `policy_assessment`, …). |
 | `integrations/` | Catalog of governed systems (Applications) and connector registry / transport. |
 | `platform/` | Switchable backends picked by config (`llm`, `secretmanagers`, `siem`, `storage`). |
-| `core/` | Single-implementation infrastructure (config, events, postgres, rabbitmq, webserver, orchestrator). |
+| `core/` | Single-implementation infrastructure (config, events, postgres, rabbitmq, webserver, workflows). |
 
 Dependencies flow downward: `inventory` and `engines` depend on `core`,
 `platform`, and `integrations`; nothing depends on a product. Products
@@ -66,7 +66,7 @@ Business logic and the only event emitter. Three invariants:
   exactly after the corresponding state transition lands. Never from
   `model.go`, `repository.go`, or `routes.go`.
 - **Service does not own the transaction.** The caller (an HTTP handler,
-  an event consumer, the pipeline runner) owns the boundary.
+  an event consumer, the worker that carries out a step) owns the boundary.
 - **No silent writes.** Every persisted state change has a corresponding
   emitted event so downstream engines can react. If the emit fails, the
   call fails — the only exception is observability-only events whose loss
@@ -109,5 +109,5 @@ event emission. Names follow two rules:
 
 - [Platform Layers](layers.md) — the layering rules that constrain what a
   slice can depend on.
-- [Add an engine action](../guides/add-engine-action.md) — practical
+- [Add a workflow action](../guides/add-workflow-action.md) — practical
   guide for adding capability to the engines layer.

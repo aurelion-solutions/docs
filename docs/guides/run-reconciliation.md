@@ -46,14 +46,14 @@ Response (`201`):
 
 ## What happens next
 
-`inventory_ingest` emits `inventory.ingest.batch_received`. A pipeline bound to that event by `dataset_type` fires the matching normalize action, which reads the batch and reconciles it:
+`inventory_ingest` emits `inventory.ingest.batch_received`. A [workflow](../concepts/workflow-engine.md) started by that event for its `dataset_type` calls the matching normalize action, which reads the batch and reconciles it:
 
 - `employee` → resolves a `Person`, upserts attributes and an `Employment`, records an `employment_record_matches` row.
 - `account` → upserts `accounts` by `(application_id, username)`.
 - `access_grant_record` → projects grants into `capability_grants` through the active `CapabilityMapping` rules.
 - `orgunit` → upserts the org-unit subtree.
 
-You do not call the action directly — the event triggers it. Propagate `X-Correlation-Id` so the ingest, the pipeline run, and the reconciliation events all stay joinable.
+You do not call the action directly — the event triggers it. Propagate `X-Correlation-Id` to find the events of one ingest by one id. The event's payload holds `batch_id`, and so do the args of the workflow run.
 
 ## Inspect the result
 

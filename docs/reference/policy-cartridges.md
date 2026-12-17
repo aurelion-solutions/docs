@@ -4,11 +4,22 @@ Schema reference for file-based policies inside a cartridge. For the conceptual 
 
 ## File layout
 
-A cartridge is a directory of static files under the configured cartridges root. Policies live under `policies/`, grouped into free-form buckets:
+A cartridge is a directory of static files under the configured cartridges root. Its place there is its id, joined by dots:
+
+| Place | Id |
+|---|---|
+| `shared/platform/` | `platform` |
+| `shared/<shelf>/<name>/` | `<shelf>.<name>`, such as `checks.identity` |
+| `clients/<customer>/platform/` | `<customer>.platform` |
+| `clients/<customer>/<shelf>/<name>/` | `<customer>.<shelf>.<name>` |
+
+The shelves are `products`, `apps`, `checks` and `frameworks`. Any other folder there is refused with `ErrInvalidLayout`.
+
+Policies live under `policies/` of a cartridge, grouped into free-form buckets:
 
 ```
-<cartridges-root>/<id>/policies/<bucket>/<name>.meta.json
-<cartridges-root>/<id>/policies/<bucket>/<name>.<ext>
+policies/<bucket>/<name>.meta.json
+policies/<bucket>/<name>.<ext>
 ```
 
 Each policy is two files sharing a basename: the `.meta.json` manifest and a mechanism-specific sibling. The `policies/` tree is walked recursively, so bucket names (`access_risk`, `lifecycle`, `birthright`, `leaver`, …) are an organisational convention, not a typed field.
@@ -21,14 +32,16 @@ A `.meta.json` manifest is a JSON object. `rule_id`, `version`, `name`, and `mec
 
 | Key | Type | Notes |
 |---|---|---|
-| `rule_id` | string | Stable globally-unique identifier. Convention: `<cartridge>.<bucket>.<name>`. Required. |
+| `rule_id` | string | Stable globally-unique identifier. Convention: `<cartridge>.<bucket>.<name>` by the cartridge's own name, with underscores for dashes: `data_quality.evidence.missing_mfa_evidence`. Required. |
 | `version` | int | Manifest version. Must be a non-zero integer. Required. |
 | `name` | string | Human-readable display name. Required. |
 | `mechanism` | string | Selects the handler. Free-form at the platform layer; the consuming engine validates it against its handler registry (`generic`, `cedar`, `opa`, `sod`, `risk_scoring`, `llm_classification`, …). Required. |
 | `description` | string | Optional prose. |
 | `severity` | string | Optional default severity (`critical` / `high` / `medium` / `low` / `info`). |
 | `owner_team` | string | Optional owning team. |
+| `gives` | string | `access` for a rule that says what accounts a principal is to have; its answer becomes [initiatives](initiatives.md). Absent for a rule that looks for findings. |
 | `tags` | string[] | Facets used to coarse-filter applicable policies. See [tag selection](#tag-selection). |
+| `finding` | object | What a match is recorded as: `kind`, `title`, `severity`, `remediation`, and optional `priority_factors`. |
 | `body` | object | Optional, free-form. Mechanism-specific payload — the platform does not interpret it. |
 
 The `body` payload is whatever the mechanism handler needs: `policy_file` for Cedar, `prompt_template_file` + `response_schema` for `llm_classification`, weights and thresholds for `risk_scoring`. The platform passes it through untouched.
@@ -46,14 +59,17 @@ Example (`orphaned_access.meta.json`):
     "kind":        "orphan_access",
     "title":       "Orphaned Access Detected",
     "severity":    "high",
-    "remediation": "Revoke or reassign the access grant."
+    "remediation": "Revoke or reassign the access grant.",
+    "priority_factors": [{ "name": "orphaned_subject", "points": 12 }]
   },
   "humanize_template":      "Account {account_id} has no owning subject — orphan detected at {evaluated_at}.",
   "default_recommendation": "review"
 }
 ```
 
-Keys outside the typed set above (here `finding`, `humanize_template`, `default_recommendation`) are read by the consuming mechanism, not by the cartridge loader.
+`priority_factors` are the points the rule adds to the priority of its findings, on top of those for severity, privilege and missing MFA. Each needs a `name`, shown with the finding, and non-zero `points`; a manifest with one that lacks either is refused.
+
+Keys outside the typed set above (here `humanize_template`, `default_recommendation`) are read by the consuming mechanism, not by the cartridge loader.
 
 ## Mechanism sibling files
 
@@ -94,12 +110,12 @@ The cartridge surface is read-only. Edits land via filesystem changes.
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/cartridges` | List cartridge ids. |
-| `GET` | `/cartridges/:id` | Cartridge metadata. |
+| `GET` | `/cartridges` | The cartridges: `id`, `customer` (absent for a shared one), `kind` (its shelf), `name`, and how many workflows and policies each has. |
+| `GET` | `/cartridges/:id` | One of them, with its folder as `root`. |
 | `GET` | `/cartridges/:id/policies` | Policy manifests in the cartridge. |
-| `GET` | `/cartridges/:id/pipelines` | Pipeline definitions in the cartridge. |
-| `GET` | `/cartridges/:id/apps` | Per-application cartridges. |
-| `GET` | `/cartridges/:id/apps/:app_id` | One application cartridge. |
+| `GET` | `/cartridges/:id/workflows` | [Workflow](../concepts/workflow-engine.md) files in the cartridge. |
+| `GET` | `/cartridges/:id/app` | How the accounts of the cartridge's application are made. `404` when it does not say. |
+| `POST` | `/cartridges/:id/app/descriptor` | Renders the account such a cartridge makes of a given principal. Changes nothing. |
 
 ## See also
 

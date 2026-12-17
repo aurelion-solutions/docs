@@ -115,7 +115,7 @@ message delivered twice is kept once. Messages are numbered as they are
 kept, which is almost always the order they were sent in; a reader that
 must be sure checks the digest each message carries.
 
-The pipeline `connectors.keep_files` moves a received batch from the
+The workflow `connectors.keep_files` moves a received batch from the
 lake into the list; it needs the ingester and a worker running.
 
 ### Installing an agent
@@ -154,13 +154,13 @@ What a connector is sent to — a vCenter, a cluster, a Linux machine — is
 an [application](applications.md): its address and settings in `config`,
 its password or key in `secrets`, the connector chosen by its tags.
 
-The pipeline action `connectors.send` sends one task for each
+The [workflow action](workflow-actions.md) `connectors.send` sends one task for each
 application and finishes as soon as the tasks are out. Put it in a
-pipeline with a `schedule` trigger and the applications are walked on
+workflow with a `schedule` trigger and the applications are walked on
 that schedule:
 
 ```yaml
-pipeline:
+workflow:
   name: estate.collect
   version: 1
   schema_version: 1
@@ -185,7 +185,7 @@ pipeline:
 The step's result lists the tasks sent (`sent`: application, connector,
 `task_id`) and the applications no task went out for (`failed`:
 application, error). The step fails only when no task went out. Each task carries the
-pipeline run's id as its `correlation_id`; the answers are read with the
+run's id as its `correlation_id`; the answers are read with the
 task endpoints above.
 
 ## CLI

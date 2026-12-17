@@ -37,7 +37,7 @@ projected_facts: [desired access for generative rules]
 
 ## Where rules live
 
-Rules are cartridge policies. Each is a `.meta.json` manifest plus a mechanism-specific sibling (a `.cedar` policy, a `.rego` predicate, an SoD `body`, …) under `cartridges/<bundle>/policies/`. A cartridge edit is picked up by the store watcher and re-prepared — no process restart. See [Policy Cartridges](policy-cartridges.md) for the manifest schema.
+Rules are cartridge policies. Each is a `.meta.json` manifest plus a mechanism-specific sibling (a `.cedar` policy, a `.rego` predicate, an SoD `body`, …) under the `policies/` folder of a cartridge. A cartridge edit is picked up by the store watcher and re-prepared — no process restart. See [Policy Cartridges](policy-cartridges.md) for the manifest schema.
 
 ## Generative method
 
@@ -112,8 +112,6 @@ For the procedure, see the [Policy Cartridge Operations](../operations/policy-ca
 
 `internal/core/cartridges/` — the cartridge provider that loads policy manifests and serves them to the engine. No engine import allowed in the other direction.
 
-`cartridges/<bundle>/policies/<bucket>/*.meta.json` — the runnable file-based policies (at the root of the monorepo).
-
-`cartridges/templates/` — documentation-only manifests; never loaded.
+`policies/<bucket>/*.meta.json` of the cartridges — the runnable file-based policies.
 
 To call: `POST /api/v0/policy/evaluate` or `al policy evaluate`; cartridge-backed mechanisms are invoked by the assess action on every scan run.

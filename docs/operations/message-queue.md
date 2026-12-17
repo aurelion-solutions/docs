@@ -9,7 +9,7 @@ For the semantic split between event types see
 ## Connection
 
 The AMQP URL and the exchange / queue names come from the secret store
-(the `mq` block in `.secrets.json`), not from environment variables. The
+(the `rabbitmq` block in `.secrets.json`), not from environment variables. The
 local-development defaults point at `amqp://guest:guest@localhost:5672/`,
 matching the Postgres + RabbitMQ infrastructure the backplane expects.
 
@@ -19,7 +19,7 @@ Every exchange is **durable**, and **topic** unless the table says otherwise.
 
 | Exchange | Default name | Secret key | Purpose |
 |---|---|---|---|
-| Events | `au.events` | `events_exchange` | Immutable domain events. The orchestrator matcher and normalize actions consume from here. |
+| Events | `au.events` | `events_exchange` | Immutable domain events. [Workflows](../concepts/event-flow.md) start by them and wait for them. |
 | Logs | `au.logs` | `logs_exchange` | Operational telemetry, audit, and inference logs. |
 | Ingest | `au.ingest` | — | Raw records published by connectors, one record per message; consumed by `ingester`. |
 | Connector tasks | `au.connectors.tasks` | `connector_tasks_exchange` | Signed tasks from the backplane to connectors. A **direct** exchange. |
@@ -89,13 +89,13 @@ The two `au.connectors.backplane.*` queues belong to the backplane.
 Another reader of the same exchanges on the same broker needs queues of
 its own: two readers of one queue each get only part of the messages.
 
-### Orchestrator matcher
+### Workflows
 
-The orchestrator (`cmd/backplane`) subscribes to the events exchange
-through a durable queue with a `#` binding. This is the path through
-which event-triggered pipeline runs are scheduled. The matcher's
-consumer-leader role is gated by a session-level `pg_advisory_lock`, so
-only one backplane replica drives matching at a time.
+`cmd/backplane` hears every event through the durable queue `au.workflows`
+(secret key `workflows_queue`), bound to the events exchange by `#`. Events
+start runs of [workflows](../concepts/event-flow.md) and end their waits.
+Replicas of the backplane share the queue. An event waits there while the
+backplane or the database is down.
 
 ## Routing key conventions
 
@@ -104,7 +104,7 @@ only one backplane replica drives matching at a time.
 Format: three-segment, lowercase snake_case, e.g.
 `inventory.access_grant_record.created`. The routing key is the event's
 `event_type` field verbatim. Consumers bind to patterns over the three
-segments (`inventory.*.*`, `pipeline.run.*`).
+segments (`inventory.*.*`, `workflow.run.*`).
 
 ### `au.logs`
 

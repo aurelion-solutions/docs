@@ -16,8 +16,8 @@ identity truth rather than the foundation, see
 | `partial` | At least one violating finding **and** at least one gap |
 | `not_evaluable` | No violation but a gap, or a population no rule reached |
 
-A control's `violations` count is the run's findings whose `kind` the
-control flags as violating. A control's `gaps` count is the rules it
+A control's `violations` count is the findings the run saw, new and known
+alike, whose `kind` the control flags as violating. A control's `gaps` count is the rules it
 depends on that returned `not_evaluable` in the run. `evaluated` is true
 when at least one rule emitting one of the control's violating kinds
 produced any outcome in the run.

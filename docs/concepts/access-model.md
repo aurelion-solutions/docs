@@ -37,11 +37,17 @@ Capability grants are the queryable "who has what" form that reports, dashboards
 
 ## Initiative — desired access
 
-An **Initiative** is a statement that a principal *should* hold an account or a capability, with a justification and a validity window. `access_generate` computes the set of initiatives a principal should have by projecting structural state (employment, org unit), requests, and delegations through cartridge inheritance rules, then diffs against the principal's currently-active initiatives and writes the smallest change set. Initiatives carry the rule that produced them, so the audit trail always answers "why does this access exist?".
+An **Initiative** says that a principal *should* have an account or a capability, why, and for how long. `access_generate` works them out by the rules of the cartridges: everyone has a directory account from the first day to the last, engineers have Slack, a leaver keeps Jira three more days. Each names its rule, so the audit trail always answers "why does this access exist?".
+
+## Access Plan — closing the gap
+
+An **Access Plan** is the difference between the two, written down: accounts to create, block, unblock or delete, each with its rule and its day. `access_plan` makes it and `access_apply` carries it out through the connectors, looking into the system before and after each change.
+
+A plan that takes access away waits until a person approves it. The platform does not know why a plan was asked for: that someone was hired or has left is the business of the product that asks.
 
 ## Where to read more
 
 For per-entity field schemas and endpoints, see the reference pages:
-[Account](../reference/accounts.md), [Capability Grant](../reference/capability-grants.md), [Initiative](../reference/initiatives.md).
+[Account](../reference/accounts.md), [Capability Grant](../reference/capability-grants.md), [Initiative](../reference/initiatives.md), [Access Plan](../reference/access-plans.md).
 
 For how capabilities are reasoned over, see [Access Analysis](access-analysis.md). For how raw data becomes accounts and grants, see [Reconciliation](reconciliation.md).

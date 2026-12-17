@@ -8,8 +8,8 @@ as its own process.
 
 | Binary | Purpose |
 |---------|---------|
-| `backplane` | The REST API, the schedule loop (`beat`), the MQ trigger matcher, and the cartridge → PG mirror sync loops. |
-| `worker` | Orchestrator runner. Claims pending pipeline runs and executes their steps through the in-process action registry. |
+| `backplane` | The REST API, [workflows](../concepts/workflow-engine.md) (their schedules, events and runs), and the cartridge → PG mirror sync loops. |
+| `worker` | Carries out the steps of workflows that call the backplane's own actions. Run as many as there is work for. See [Worker](#worker). |
 | `ingester` | The only writer to the data lake. Consumes `au.ingest`, dedupes against current lake state, writes changed records. |
 | `pdp` | Policy Decision Point. Request/response host for AuthZ (and future AuthN) mechanisms, SLO-isolated from `backplane`. |
 | `log-siem-transmitter` | Forwards `au.logs` events to the configured SIEM sink. The production log-delivery path. |
@@ -24,6 +24,27 @@ secret manager. Each binary's own page documents its additional env.
 Process logging is `log/slog` (structured, stdout). Domain and audit
 events flow over RabbitMQ; the log binaries bridge the logs exchange to a
 SIEM or a dev viewer.
+
+## Worker
+
+| Variable | Default | Description |
+|---|---|---|
+| `AURELION_WORKER_SLOTS` | `4` | How many steps it carries out at once. |
+| `AURELION_WORKER_TAGS` | none | Its labels, comma-separated, e.g. `mail,site=fra-1`. A step that asks for a label goes only to a worker that has it. |
+
+The worker reads the same settings as the backplane. Besides Postgres,
+RabbitMQ and the cartridges it needs:
+
+| Section | For |
+|---|---|
+| `mail` | `mail.send` |
+| `itsm` | `incidents.*`, when another system keeps the incidents |
+| `workflows.secrets` | the secrets a workflow names |
+| `connectors.signing_key_b64` | `connectors.send` |
+
+Told to stop, a worker takes no more steps and gives those under way a
+minute to finish. For what happens when it dies, see
+[Workers and steps](../concepts/workflow-workers.md#when-a-worker-falls-silent).
 
 ## Running the set
 
